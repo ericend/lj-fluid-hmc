@@ -1,7 +1,7 @@
 use std::f64::consts::PI;
 
 use crate::geometry::interatomic_distance_sq;
-use crate::interactions::lennard_jones;
+use crate::interactions::{lj_inverse_powers, lj_potential, lj_virial};
 
 /// Default cutoff in units of σ.
 pub const DEFAULT_CUTOFF: f64 = 2.5;
@@ -13,10 +13,12 @@ pub const DEFAULT_CUTOFF: f64 = 2.5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CutoffOptions {
     /// Shift the potential so `U(r_c) = 0`, removing the energy discontinuity.
-    /// Changes the pair energies inside the cutoff by `-u(r_c)`.
+    /// Changes the pair energies inside the cutoff by `-u(r_c)`. A constant
+    /// shift has no force, so the virial is unaffected.
     pub shifted: bool,
     /// Add the analytical long-range tail correction for the interaction
-    /// *beyond* `r_c` (see [`tail_energy_per_particle`]).
+    /// *beyond* `r_c`, to the energy (see [`tail_energy_per_particle`]) and to
+    /// the virial (see [`tail_pressure`]).
     pub tail_correction: bool,
 }
 
@@ -53,7 +55,7 @@ impl CutoffOptions {
 ///
 /// While this integral depends only on the pair potential for `r > r_c`, tail
 /// corrections are normally applied only to **unshifted** truncated potentials
-/// (see [`CutoffTreatment::TailCorrected`]), not shifted potentials.
+/// (see [`CutoffOptions::TAIL_CORRECTED`]), not shifted potentials.
 ///
 /// # References
 ///
@@ -64,10 +66,151 @@ pub fn tail_energy_per_particle(rho: f64, r_c: f64) -> f64 {
     (8.0 / 3.0) * PI * rho * ((1.0 / 3.0) * inv_r_c9 - inv_r_c3)
 }
 
+/// Computes the long-range tail correction to the **pressure** in reduced
+/// units (`ε/σ³`).
+///
+/// Assumes an isotropic radial distribution (`g(r) = 1`) beyond the cutoff
+/// radius `r_c`:
+///
+/// ```text
+/// P_tail = (16/3) π ρ² [ (2/3) r_c⁻⁹ − r_c⁻³ ]
+/// ```
+///
+/// The matching correction to the total virial is `W_tail = 3 V P_tail`, since
+/// `P = (N T + W/3) / V`. Like [`tail_energy_per_particle`], it is meant for
+/// the plain truncated potential. A constant energy shift has no force, so the
+/// pressure correction is unaffected by it.
+///
+/// See Frenkel & Smit, *Understanding Molecular Simulation*, section 3.2.
+pub fn tail_pressure(rho: f64, r_c: f64) -> f64 {
+    let inv_r_c3 = 1.0 / r_c.powi(3);
+    let inv_r_c9 = inv_r_c3.powi(3);
+    (16.0 / 3.0) * PI * rho * rho * ((2.0 / 3.0) * inv_r_c9 - inv_r_c3)
+}
+
+/// Pair energy from the squared reduced separation.
+fn pair_energy(dr2: f64) -> Result<f64, &'static str> {
+    let (inv_r12, inv_r6) = lj_inverse_powers(dr2)?;
+    lj_potential(inv_r12, inv_r6)
+}
+
+/// Per-particle energies and the total virial from a single pass over pairs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Energetics {
+    /// Energy of each particle in reduced units (`ε`). Each pair energy is
+    /// split evenly between its two particles.
+    pub particle_energies: Vec<f64>,
+    /// Total virial `W = Σ_{i<j} r_ij · f_ij` in reduced units (`ε`). Each
+    /// unique pair is counted once. Positive when repulsion dominates.
+    pub virial: f64,
+}
+
+impl Energetics {
+    /// Total potential energy, in units of `ε`.
+    pub fn potential_energy(&self) -> f64 {
+        self.particle_energies.iter().sum()
+    }
+}
+
+/// Per-particle Lennard-Jones energies and the total virial in reduced units,
+/// computed in one pass over all unique pairs.
+///
+/// Each pair is evaluated once with the minimum image convention. The same
+/// pairs and cutoff feed both results, so they cannot drift out of sync.
+///
+/// * **Energy:** each pair energy is split evenly between the two particles,
+///   so the sum of `particle_energies` is the total pair energy.
+/// * **Virial:** the pair virial `w = −r dU/dr` is summed once per pair, with
+///   no split. Together with the kinetic temperature it gives the pressure
+///   (see [`pressure`]).
+///
+/// # Arguments
+///
+/// * `positions` - Particle positions [x, y, z], in units of σ.
+/// * `box_len` - Side length of the cubic box, in units of σ.
+/// * `cutoff_radius` - Cutoff in units of σ. `None` selects [`DEFAULT_CUTOFF`] (2.5).
+/// * `options` - How the potential is handled at the cutoff, see [`CutoffOptions`].
+///   With `tail_correction`, both the energies and the virial receive their
+///   tail terms.
+///
+/// # Errors
+///
+/// Returns `Err` if `box_len` is not positive and finite, if the cutoff is not
+/// in `(0, box_len / 2]` (minimum image breaks down beyond that), or if a pair
+/// separation is zero, `NaN`, or so small that its inverse powers overflow
+/// (propagated from `lj_inverse_powers`).
+pub fn energy_and_virial(
+    positions: &[[f64; 3]],
+    box_len: f64,
+    cutoff_radius: Option<f64>,
+    options: CutoffOptions,
+) -> Result<Energetics, &'static str> {
+    if !(box_len > 0.0 && box_len.is_finite()) {
+        return Err("box_len must be positive and finite");
+    }
+    let r_c = cutoff_radius.unwrap_or(DEFAULT_CUTOFF);
+    if !(r_c > 0.0 && r_c <= 0.5 * box_len) {
+        return Err("cutoff_radius must be in (0, box_len / 2]");
+    }
+    let r_c2 = r_c * r_c;
+
+    // Energy shift U(r_c), computed once. It does not enter the virial.
+    let u_shift = if options.shifted {
+        pair_energy(r_c2)?
+    } else {
+        0.0
+    };
+
+    let n = positions.len();
+    let mut energies = vec![0.0; n];
+    let mut virial = 0.0;
+
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let dr2 = interatomic_distance_sq(positions[i], positions[j], box_len);
+            // A NaN dr2 fails this test, so it reaches lj_inverse_powers and
+            // is reported as an error instead of being skipped silently.
+            if dr2 > r_c2 {
+                continue;
+            }
+
+            let (inv_r12, inv_r6) = lj_inverse_powers(dr2)?;
+            let u = lj_potential(inv_r12, inv_r6)? - u_shift;
+            let w = lj_virial(inv_r12, inv_r6)?;
+
+            let half = 0.5 * u; // split the pair energy so the sum is the total
+            energies[i] += half;
+            energies[j] += half;
+            virial += w; // once per pair: no 0.5
+        }
+    }
+
+    if options.tail_correction && n > 0 {
+        let volume = box_len.powi(3);
+        let rho = (n as f64) / volume;
+
+        let u_tail = tail_energy_per_particle(rho, r_c);
+        for e in &mut energies {
+            *e += u_tail;
+        }
+
+        // P = (N T + W/3) / V  =>  W_tail = 3 V P_tail
+        virial += 3.0 * volume * tail_pressure(rho, r_c);
+    }
+
+    Ok(Energetics {
+        particle_energies: energies,
+        virial,
+    })
+}
+
 /// Per-particle Lennard-Jones energy in reduced units.
 ///
 /// Each pair energy is split evenly between the two particles, so the sum of
 /// the returned vector equals the total pair energy of the system.
+///
+/// This is [`energy_and_virial`] with the virial discarded. Use that function
+/// directly if you also need the pressure.
 ///
 /// # Arguments
 ///
@@ -78,74 +221,50 @@ pub fn tail_energy_per_particle(rho: f64, r_c: f64) -> f64 {
 ///
 /// # Errors
 ///
-/// Returns `Err` if `box_len` is not positive and finite, if the cutoff is not
-/// in `(0, box_len / 2]` (minimum image breaks down beyond that), or if two
-/// particles overlap exactly (propagated from `lennard_jones`).
+/// Same as [`energy_and_virial`].
 pub fn particles_energy(
     positions: &[[f64; 3]],
     box_len: f64,
     cutoff_radius: Option<f64>,
     options: CutoffOptions,
 ) -> Result<Vec<f64>, &'static str> {
-    if !(box_len > 0.0 && box_len.is_finite()) {
-        return Err("box_len must be positive and finite");
-    }
-    let r_c = cutoff_radius.unwrap_or(DEFAULT_CUTOFF);
-    if !(r_c > 0.0 && r_c <= 0.5 * box_len) {
-        return Err("cutoff_radius must be in (0, box_len / 2]");
-    }
-    let r_c2 = r_c * r_c;
-
-    let n = positions.len();
-    let mut energies = vec![0.0; n];
-
-    // Energy shift U(r_c), computed once.
-    let u_shift = if options.shifted {
-        lennard_jones(r_c2)?
-    } else {
-        0.0
-    };
-
-    for i in 0..n {
-        for j in (i + 1)..n {
-            let dr2 = interatomic_distance_sq(positions[i], positions[j], box_len);
-            if dr2 > r_c2 {
-                continue;
-            }
-            let u = lennard_jones(dr2)? - u_shift;
-            let half = 0.5 * u;
-            for i in 0..n {
-                for j in (i + 1)..n {
-                    let dr2 = interatomic_distance_sq(positions[i], positions[j], box_len);
-                    if dr2 > r_c2 {
-                        continue;
-                    }
-                    let u = lennard_jones(dr2)? - u_shift;
-                    let half = 0.5 * u; // Split the pair energy between i and j so the sum is the total.
-                    energies[i] += half;
-                    energies[j] += half;
-                }
-            }
-            energies[i] += half;
-            energies[j] += half;
-        }
-    }
-
-    if options.tail_correction && n > 0 {
-        let rho = (n as f64) / box_len.powi(3);
-        let u_tail = tail_energy_per_particle(rho, r_c);
-        for e in &mut energies {
-            *e += u_tail;
-        }
-    }
-
-    Ok(energies)
+    Ok(energy_and_virial(positions, box_len, cutoff_radius, options)?.particle_energies)
 }
 
 /// Return the full system energy by summing over each particle's energy
 /// calculated by `particles_energy`.
 pub fn system_energy(energies: &[f64]) -> Result<f64, &'static str> {
     Ok(energies.iter().sum())
+}
+
+/// Pressure in reduced units (`ε/σ³`) from the virial.
+///
+/// ```text
+/// P = (N T + W/3) / V,    V = box_len³
+/// ```
+///
+/// For an instantaneous pressure from kinetic energies, pass the kinetic
+/// temperature `T = 2K / (3N)`. Pass the virial from [`energy_and_virial`],
+/// which already includes the tail term if it was requested.
+///
+/// # Errors
+///
+/// Returns `Err` if `box_len` is not positive and finite, or if `temperature`
+/// is negative or not finite.
+pub fn pressure(
+    n: usize,
+    box_len: f64,
+    temperature: f64,
+    virial: f64,
+) -> Result<f64, &'static str> {
+    if !(box_len > 0.0 && box_len.is_finite()) {
+        return Err("box_len must be positive and finite");
+    }
+    if !(temperature >= 0.0 && temperature.is_finite()) {
+        return Err("temperature must be non-negative and finite");
+    }
+    let volume = box_len.powi(3);
+    Ok((n as f64 * temperature + virial / 3.0) / volume)
 }
 
 #[cfg(test)]
@@ -155,9 +274,19 @@ mod tests {
 
     const BOX: f64 = 20.0;
 
+    /// Pair virial as a function of r (not r²): w = −r dU/dr.
+    fn w_ref(r: f64) -> f64 {
+        24.0 * (2.0 * r.powi(-12) - r.powi(-6))
+    }
+
     /// Truncated energies in the standard test box.
     fn trunc(pos: &[[f64; 3]], rc: Option<f64>) -> Vec<f64> {
         particles_energy(pos, BOX, rc, CutoffOptions::TRUNCATED).unwrap()
+    }
+
+    /// Energies and virial in the standard test box.
+    fn full(pos: &[[f64; 3]], rc: Option<f64>, o: CutoffOptions) -> Energetics {
+        energy_and_virial(pos, BOX, rc, o).unwrap()
     }
 
     // ------------- Basic behaviour (truncated) --------------------
@@ -310,7 +439,7 @@ mod tests {
 
     #[test]
     fn overlapping_particles_propagate_error_for_every_option_combination() {
-        // Relies on lennard_jones returning Err for dr2 = 0.
+        // Relies on lj_inverse_powers returning Err for dr2 = 0.
         let pos = [[1.0; 3], [1.0; 3]];
         for t in [
             CutoffOptions::TRUNCATED,
@@ -319,7 +448,14 @@ mod tests {
             CutoffOptions::SHIFTED_TAIL_CORRECTED,
         ] {
             assert!(particles_energy(&pos, BOX, None, t).is_err());
+            assert!(energy_and_virial(&pos, BOX, None, t).is_err());
         }
+    }
+
+    #[test]
+    fn nan_coordinate_is_an_error_not_a_skipped_pair() {
+        let pos = [[0.0; 3], [f64::NAN, 0.0, 0.0]];
+        assert!(energy_and_virial(&pos, BOX, None, CutoffOptions::TRUNCATED).is_err());
     }
 
     // ------------- Shifted potential --------------------
@@ -456,5 +592,151 @@ mod tests {
         let r = 2f64.powf(1.0 / 6.0);
         let e = trunc(&[[0.0; 3], [r, 0.0, 0.0]], None);
         assert!(approx(system_energy(&e).unwrap(), -1.0));
+    }
+
+    // ------------- Virial --------------------
+
+    #[test]
+    fn pair_virial_matches_reference_over_a_range() {
+        for r in [0.9, 1.0, 1.3, 2.0, 2.4] {
+            let out = full(&[[0.0; 3], [0.0, r, 0.0]], None, CutoffOptions::TRUNCATED);
+            assert!(approx(out.virial, w_ref(r)), "r = {r}");
+        }
+    }
+
+    #[test]
+    fn virial_is_24_at_sigma_and_zero_at_the_minimum() {
+        let at_sigma = full(&[[0.0; 3], [1.0, 0.0, 0.0]], None, CutoffOptions::TRUNCATED);
+        assert!(approx(at_sigma.virial, 24.0));
+
+        let r = 2f64.powf(1.0 / 6.0);
+        let at_min = full(&[[0.0; 3], [r, 0.0, 0.0]], None, CutoffOptions::TRUNCATED);
+        assert!(approx(at_min.virial, 0.0));
+    }
+
+    #[test]
+    fn virial_sums_over_unique_pairs_without_a_half() {
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let d12 = (1.2f64 * 1.2 + 1.5 * 1.5).sqrt();
+        let expected = w_ref(1.2) + w_ref(1.5) + w_ref(d12);
+        let out = full(&pos, None, CutoffOptions::TRUNCATED);
+        assert!(approx(out.virial, expected));
+    }
+
+    #[test]
+    fn pair_beyond_cutoff_has_no_virial() {
+        let out = full(&[[0.0; 3], [3.0, 0.0, 0.0]], None, CutoffOptions::TRUNCATED);
+        assert_eq!(out.virial, 0.0);
+    }
+
+    #[test]
+    fn virial_uses_the_minimum_image() {
+        let pos = [[0.4, 0.0, 0.0], [BOX - 0.8, 0.0, 0.0]]; // 1.2 apart via the boundary
+        let out = full(&pos, None, CutoffOptions::TRUNCATED);
+        assert!(approx(out.virial, w_ref(1.2)));
+    }
+
+    #[test]
+    fn shift_does_not_change_the_virial() {
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let a = full(&pos, Some(2.5), CutoffOptions::TRUNCATED);
+        let b = full(&pos, Some(2.5), CutoffOptions::SHIFTED);
+        assert!(approx(a.virial, b.virial));
+    }
+
+    #[test]
+    fn virial_equals_minus_energy_derivative_under_uniform_scaling() {
+        // Scale every coordinate and the box by s. Then dU/ds at s = 1 is
+        // Σ r U'(r) = −W. No pair is near the cutoff, so none crosses it.
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let energy_at = |s: f64| -> f64 {
+            let scaled: Vec<[f64; 3]> =
+                pos.iter().map(|p| [p[0] * s, p[1] * s, p[2] * s]).collect();
+            energy_and_virial(&scaled, BOX * s, Some(2.5), CutoffOptions::TRUNCATED)
+                .unwrap()
+                .potential_energy()
+        };
+        let h = 1e-6;
+        let du_ds = (energy_at(1.0 + h) - energy_at(1.0 - h)) / (2.0 * h);
+        let w = full(&pos, Some(2.5), CutoffOptions::TRUNCATED).virial;
+        assert!((w + du_ds).abs() < 1e-5 * (1.0 + w.abs()));
+    }
+
+    #[test]
+    fn energy_and_virial_agrees_with_the_energy_only_wrapper() {
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let out = full(&pos, None, CutoffOptions::SHIFTED);
+        let e = particles_energy(&pos, BOX, None, CutoffOptions::SHIFTED).unwrap();
+        assert_eq!(out.particle_energies, e);
+        assert!(approx(out.potential_energy(), system_energy(&e).unwrap()));
+    }
+
+    #[test]
+    fn empty_and_single_particle_have_zero_virial() {
+        assert_eq!(full(&[], None, CutoffOptions::TRUNCATED).virial, 0.0);
+        assert_eq!(
+            full(&[[1.0; 3]], None, CutoffOptions::TRUNCATED).virial,
+            0.0
+        );
+    }
+
+    // ------------- Pressure tail --------------------
+
+    #[test]
+    fn tail_pressure_matches_hand_computed_value() {
+        let (rho, rc) = (0.8, 2.5);
+        let expected =
+            (16.0 / 3.0) * PI * rho * rho * ((2.0 / 3.0) * 2.5f64.powi(-9) - 2.5f64.powi(-3));
+        assert!(approx(tail_pressure(rho, rc), expected));
+    }
+
+    #[test]
+    fn tail_pressure_is_negative_and_vanishes_at_zero_density() {
+        assert!(tail_pressure(0.8, 2.5) < 0.0);
+        assert_eq!(tail_pressure(0.0, 2.5), 0.0);
+    }
+
+    #[test]
+    fn tail_corrected_virial_adds_three_v_times_tail_pressure() {
+        // Pair outside the cutoff: the pair virial is zero, so only the tail remains.
+        let rc = 2.5;
+        let out = full(
+            &[[0.0; 3], [3.0, 0.0, 0.0]],
+            Some(rc),
+            CutoffOptions::TAIL_CORRECTED,
+        );
+        let volume = BOX.powi(3);
+        let rho = 2.0 / volume;
+        assert!(approx(out.virial, 3.0 * volume * tail_pressure(rho, rc)));
+    }
+
+    #[test]
+    fn shifted_tail_corrected_virial_equals_tail_corrected_virial() {
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let a = full(&pos, Some(2.5), CutoffOptions::TAIL_CORRECTED);
+        let b = full(&pos, Some(2.5), CutoffOptions::SHIFTED_TAIL_CORRECTED);
+        assert!(approx(a.virial, b.virial));
+    }
+
+    // ------------- pressure --------------------
+
+    #[test]
+    fn non_interacting_gas_obeys_the_ideal_gas_law() {
+        // W = 0  =>  P = N T / V = 100 · 1.5 / 1000
+        assert!(approx(pressure(100, 10.0, 1.5, 0.0).unwrap(), 0.15));
+    }
+
+    #[test]
+    fn virial_adds_a_third_of_w_over_v() {
+        // (10 · 1.0 + 30 / 3) / 1000 = 0.02
+        assert!(approx(pressure(10, 10.0, 1.0, 30.0).unwrap(), 0.02));
+    }
+
+    #[test]
+    fn pressure_rejects_bad_box_or_temperature() {
+        assert!(pressure(10, 0.0, 1.0, 0.0).is_err());
+        assert!(pressure(10, f64::NAN, 1.0, 0.0).is_err());
+        assert!(pressure(10, 10.0, -1.0, 0.0).is_err());
+        assert!(pressure(10, 10.0, f64::INFINITY, 0.0).is_err());
     }
 }

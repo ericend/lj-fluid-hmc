@@ -1,9 +1,9 @@
 //! PyO3 module bindings for the Lennard-Jones simulation physics kernel.
 
-pub mod energy;
 pub mod geometry;
 pub mod integrator;
 pub mod interactions;
+pub mod observables;
 pub mod pbc;
 use pyo3::prelude::*;
 
