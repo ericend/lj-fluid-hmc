@@ -14,7 +14,7 @@ pub const DEFAULT_CUTOFF: f64 = 2.5;
 pub struct CutoffOptions {
     /// Shift the potential so `U(r_c) = 0`, removing the energy discontinuity.
     /// Changes the pair energies inside the cutoff by `-u(r_c)`. A constant
-    /// shift has no force, so the virial is unaffected.
+    /// shift (du = 0) has no force, so the virial is unaffected.
     pub shifted: bool,
     /// Add the analytical long-range tail correction for the interaction
     /// *beyond* `r_c`, to the energy (see [`tail_energy_per_particle`]) and to
@@ -81,17 +81,12 @@ pub fn tail_energy_per_particle(rho: f64, r_c: f64) -> f64 {
 /// the plain truncated potential. A constant energy shift has no force, so the
 /// pressure correction is unaffected by it.
 ///
-/// See Frenkel & Smit, *Understanding Molecular Simulation*, section 3.2.
+/// # References
+/// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.2.8), p. 38. Academic Press.
 pub fn tail_pressure(rho: f64, r_c: f64) -> f64 {
     let inv_r_c3 = 1.0 / r_c.powi(3);
     let inv_r_c9 = inv_r_c3.powi(3);
     (16.0 / 3.0) * PI * rho * rho * ((2.0 / 3.0) * inv_r_c9 - inv_r_c3)
-}
-
-/// Pair energy from the squared reduced separation.
-fn pair_energy(dr2: f64) -> Result<f64, &'static str> {
-    let (inv_r12, inv_r6) = lj_inverse_powers(dr2)?;
-    lj_potential(inv_r12, inv_r6)
 }
 
 /// Per-particle energies and the total virial from a single pass over pairs.
@@ -152,11 +147,12 @@ pub fn energy_and_virial(
     if !(r_c > 0.0 && r_c <= 0.5 * box_len) {
         return Err("cutoff_radius must be in (0, box_len / 2]");
     }
-    let r_c2 = r_c * r_c;
 
     // Energy shift U(r_c), computed once. It does not enter the virial.
+    let r_c2 = r_c * r_c;
+    let (inv_rc12, inv_rc6) = lj_inverse_powers(r_c2)?;
     let u_shift = if options.shifted {
-        pair_energy(r_c2)?
+        lj_potential(inv_rc12, inv_rc6)?
     } else {
         0.0
     };
@@ -168,24 +164,23 @@ pub fn energy_and_virial(
     for i in 0..n {
         for j in (i + 1)..n {
             let dr2 = interatomic_distance_sq(positions[i], positions[j], box_len);
-            // A NaN dr2 fails this test, so it reaches lj_inverse_powers and
-            // is reported as an error instead of being skipped silently.
             if dr2 > r_c2 {
-                continue;
+                continue; // simple truncation
             }
 
             let (inv_r12, inv_r6) = lj_inverse_powers(dr2)?;
-            let u = lj_potential(inv_r12, inv_r6)? - u_shift;
+            let u = lj_potential(inv_r12, inv_r6)? - u_shift; // shift so that U(r_c*) = 0 to avoid energy discontinuity
             let w = lj_virial(inv_r12, inv_r6)?;
 
             let half = 0.5 * u; // split the pair energy so the sum is the total
             energies[i] += half;
             energies[j] += half;
-            virial += w; // once per pair: no 0.5
+            virial += w;
         }
     }
 
     if options.tail_correction && n > 0 {
+        // apply tail corrections for both energy and pressure.
         let volume = box_len.powi(3);
         let rho = (n as f64) / volume;
 
