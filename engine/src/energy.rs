@@ -1,53 +1,149 @@
+use std::f64::consts::PI;
+
 use crate::geometry::interatomic_distance_sq;
 use crate::interactions::lennard_jones;
-/// Per-particle Lennard-Jones energy in reduced units (truncated, no tail
-/// correction).
+
+/// Default cutoff in units of σ.
+pub const DEFAULT_CUTOFF: f64 = 2.5;
+
+/// How the pair potential is treated at the cutoff radius. The two options
+/// are independent and can be combined.
+///
+/// The default is plain truncation (`U(r) = 0` for `r > r_c`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CutoffOptions {
+    /// Shift the potential so `U(r_c) = 0`, removing the energy discontinuity.
+    /// Changes the pair energies inside the cutoff by `-u(r_c)`.
+    pub shifted: bool,
+    /// Add the analytical long-range tail correction for the interaction
+    /// *beyond* `r_c` (see [`tail_energy_per_particle`]).
+    pub tail_correction: bool,
+}
+
+impl CutoffOptions {
+    pub const TRUNCATED: Self = Self {
+        shifted: false,
+        tail_correction: false,
+    };
+    pub const SHIFTED: Self = Self {
+        shifted: true,
+        tail_correction: false,
+    };
+    pub const TAIL_CORRECTED: Self = Self {
+        shifted: false,
+        tail_correction: true,
+    };
+    pub const SHIFTED_TAIL_CORRECTED: Self = Self {
+        shifted: true,
+        tail_correction: true,
+    };
+}
+
+/// Computes the long-range tail correction to the energy **per particle** in reduced units.
+///
+/// Assumes an isotropic radial distribution (`g(r) = 1`) beyond the cutoff radius `r_c`:
+///
+/// ```text
+/// u_tail = (8/3) π ρ [ (1/3) r_c⁻⁹ − r_c⁻³ ]
+/// ```
+///
+/// Multiplying by `N` gives the total system tail correction `(8/3) π N ρ [...]`.
+///
+/// # Note on Shifted Potentials
+///
+/// While this integral depends only on the pair potential for `r > r_c`, tail
+/// corrections are normally applied only to **unshifted** truncated potentials
+/// (see [`CutoffTreatment::TailCorrected`]), not shifted potentials.
+///
+/// # References
+///
+/// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq. (3.2.5), p. 37. Academic Press.
+pub fn tail_energy_per_particle(rho: f64, r_c: f64) -> f64 {
+    let inv_r_c3 = 1.0 / r_c.powi(3);
+    let inv_r_c9 = inv_r_c3.powi(3);
+    (8.0 / 3.0) * PI * rho * ((1.0 / 3.0) * inv_r_c9 - inv_r_c3)
+}
+
+/// Per-particle Lennard-Jones energy in reduced units.
 ///
 /// Each pair energy is split evenly between the two particles, so the sum of
 /// the returned vector equals the total pair energy of the system.
 ///
 /// # Arguments
 ///
-/// * `positions` - Particle positions, in units of σ.
+/// * `positions` - Particle positions [x, y, z], in units of σ.
 /// * `box_len` - Side length of the cubic box, in units of σ.
-/// * `cutoff_radius` - Cutoff in units of σ. Pass `0.0` for the default of 2.5.
+/// * `cutoff_radius` - Cutoff in units of σ. `None` selects [`DEFAULT_CUTOFF`] (2.5).
+/// * `options` - How the potential is handled at the cutoff, see [`CutoffOptions`].
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics (via `interatomic_distance_sq`) if `box_len` is not positive and
-/// finite and at least one pair is evaluated.
-pub fn particle_energy(
+/// Returns `Err` if `box_len` is not positive and finite, if the cutoff is not
+/// in `(0, box_len / 2]` (minimum image breaks down beyond that), or if two
+/// particles overlap exactly (propagated from `lennard_jones`).
+pub fn particles_energy(
     positions: &[[f64; 3]],
     box_len: f64,
-    cutoff_radius: f64,
+    cutoff_radius: Option<f64>,
+    options: CutoffOptions,
 ) -> Result<Vec<f64>, &'static str> {
+    if !(box_len > 0.0 && box_len.is_finite()) {
+        return Err("box_len must be positive and finite");
+    }
+    let r_c = cutoff_radius.unwrap_or(DEFAULT_CUTOFF);
+    if !(r_c > 0.0 && r_c <= 0.5 * box_len) {
+        return Err("cutoff_radius must be in (0, box_len / 2]");
+    }
+    let r_c2 = r_c * r_c;
+
     let n = positions.len();
     let mut energies = vec![0.0; n];
-    // Reduced units (multiples of σ). 0.0 selects the default 2.5.
-    let r_c = if cutoff_radius != 0.0 {
-        cutoff_radius
+
+    // Energy shift U(r_c), computed once.
+    let u_shift = if options.shifted {
+        lennard_jones(r_c2)?
     } else {
-        2.5
+        0.0
     };
-    let r_c2 = r_c * r_c;
 
     for i in 0..n {
         for j in (i + 1)..n {
             let dr2 = interatomic_distance_sq(positions[i], positions[j], box_len);
             if dr2 > r_c2 {
-                continue; // Truncation; Do we need to add tail-correction?
+                continue;
             }
-            let u = lennard_jones(dr2)?;
-            let half = 0.5 * u; // Only count half so we don't overcount.
+            let u = lennard_jones(dr2)? - u_shift;
+            let half = 0.5 * u;
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    let dr2 = interatomic_distance_sq(positions[i], positions[j], box_len);
+                    if dr2 > r_c2 {
+                        continue;
+                    }
+                    let u = lennard_jones(dr2)? - u_shift;
+                    let half = 0.5 * u; // Split the pair energy between i and j so the sum is the total.
+                    energies[i] += half;
+                    energies[j] += half;
+                }
+            }
             energies[i] += half;
             energies[j] += half;
         }
     }
+
+    if options.tail_correction && n > 0 {
+        let rho = (n as f64) / box_len.powi(3);
+        let u_tail = tail_energy_per_particle(rho, r_c);
+        for e in &mut energies {
+            *e += u_tail;
+        }
+    }
+
     Ok(energies)
 }
 
 /// Return the full system energy by summing over each particle's energy
-/// calculated using the Lennard-Jones potential in `particle_energy`.
+/// calculated by `particles_energy`.
 pub fn system_energy(energies: &[f64]) -> Result<f64, &'static str> {
     Ok(energies.iter().sum())
 }
@@ -56,95 +152,67 @@ pub fn system_energy(energies: &[f64]) -> Result<f64, &'static str> {
 mod tests {
     use super::*;
     use crate::test_helpers::{approx, lj_ref};
+
     const BOX: f64 = 20.0;
+
+    /// Truncated energies in the standard test box.
+    fn trunc(pos: &[[f64; 3]], rc: Option<f64>) -> Vec<f64> {
+        particles_energy(pos, BOX, rc, CutoffOptions::TRUNCATED).unwrap()
+    }
+
+    // ------------- Basic behaviour (truncated) --------------------
 
     #[test]
     fn empty_input_gives_empty_energies() {
-        assert!(particle_energy(&[], BOX, 0.0).unwrap().is_empty());
+        assert!(trunc(&[], None).is_empty());
     }
 
     #[test]
     fn single_particle_has_zero_energy() {
-        let e = particle_energy(&[[1.0, 2.0, 3.0]], BOX, 0.0).unwrap();
-        assert_eq!(e, vec![0.0]);
+        assert_eq!(trunc(&[[1.0, 2.0, 3.0]], None), vec![0.0]);
     }
 
     #[test]
     fn pair_at_potential_minimum_splits_evenly() {
         let r = 2f64.powf(1.0 / 6.0); // u = -1
-        let pos = [[0.0; 3], [r, 0.0, 0.0]];
-        let e = particle_energy(&pos, BOX, 0.0).unwrap();
+        let e = trunc(&[[0.0; 3], [r, 0.0, 0.0]], None);
         assert!(approx(e[0], -0.5) && approx(e[1], -0.5));
     }
 
     #[test]
     fn pair_energy_matches_reference_over_a_range() {
         for r in [0.9, 1.0, 1.3, 2.0, 2.4] {
-            let pos = [[0.0; 3], [0.0, r, 0.0]];
-            let e = particle_energy(&pos, BOX, 0.0).unwrap();
+            let e = trunc(&[[0.0; 3], [0.0, r, 0.0]], None);
             assert!(approx(e[0], e[1]));
             assert!(approx(e[0] + e[1], lj_ref(r)));
         }
     }
 
     #[test]
-    fn default_cutoff_is_2_5() {
-        let inside = [[0.0; 3], [2.4, 0.0, 0.0]];
-        let outside = [[0.0; 3], [2.6, 0.0, 0.0]];
-        let e_in = particle_energy(&inside, BOX, 0.0).unwrap();
-        let e_out = particle_energy(&outside, BOX, 0.0).unwrap();
-        assert!(approx(e_in[0] + e_in[1], lj_ref(2.4)));
-        assert_eq!(e_out, vec![0.0, 0.0]);
-    }
-
-    #[test]
-    fn zero_cutoff_equals_explicit_2_5() {
-        let pos = [[0.0; 3], [2.4, 0.0, 0.0], [0.0, 2.9, 0.0]];
-        let a = particle_energy(&pos, BOX, 0.0).unwrap();
-        let b = particle_energy(&pos, BOX, 2.5).unwrap();
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn explicit_cutoff_overrides_default() {
-        // Separation 1.5: cutoff 1.2 excludes it, 1.8 includes it.
-        let pos = [[0.0; 3], [1.5, 0.0, 0.0]];
-        assert_eq!(particle_energy(&pos, BOX, 1.2).unwrap(), vec![0.0, 0.0]);
-        let e = particle_energy(&pos, BOX, 1.8).unwrap();
-        assert!(approx(e[0] + e[1], lj_ref(1.5)));
-    }
-
-    #[test]
-    fn pair_exactly_at_cutoff_is_included() {
-        // Condition is `dr2 > r_c2`, so equality is kept.
-        // 2.0 and 2.5 are exactly representable, so r² == r_c² exactly.
-        for rc in [2.0, 2.5] {
-            let pos = [[0.0; 3], [rc, 0.0, 0.0]];
-            let e = particle_energy(&pos, BOX, rc).unwrap();
-            assert!(approx(e[0] + e[1], lj_ref(rc)));
-        }
-        // Same for the default cutoff.
-        let pos = [[0.0; 3], [2.5, 0.0, 0.0]];
-        let e = particle_energy(&pos, BOX, 0.0).unwrap();
-        assert!(approx(e[0] + e[1], lj_ref(2.5)));
-    }
-
-    #[test]
     fn minimum_image_is_applied() {
         let pos = [[0.4, 0.0, 0.0], [BOX - 0.8, 0.0, 0.0]]; // 1.2 apart via the boundary
-        let e = particle_energy(&pos, BOX, 0.0).unwrap();
+        let e = trunc(&pos, None);
         assert!(approx(e[0] + e[1], lj_ref(1.2)));
     }
 
     #[test]
     fn three_particles_sum_pair_contributions() {
         let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
-        let e = particle_energy(&pos, BOX, 0.0).unwrap();
+        let e = trunc(&pos, None);
         let (d01, d02) = (1.2, 1.5);
         let d12 = (1.2f64 * 1.2 + 1.5 * 1.5).sqrt();
         assert!(approx(e[0], 0.5 * (lj_ref(d01) + lj_ref(d02))));
         assert!(approx(e[1], 0.5 * (lj_ref(d01) + lj_ref(d12))));
         assert!(approx(e[2], 0.5 * (lj_ref(d02) + lj_ref(d12))));
+    }
+
+    #[test]
+    fn total_of_per_particle_energies_equals_sum_of_pairs() {
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let e = trunc(&pos, None);
+        let d12 = (1.2f64 * 1.2 + 1.5 * 1.5).sqrt();
+        let expected = lj_ref(1.2) + lj_ref(1.5) + lj_ref(d12);
+        assert!(approx(e.iter().sum::<f64>(), expected));
     }
 
     #[test]
@@ -154,8 +222,8 @@ mod tests {
             .iter()
             .map(|p| [p[0] + 3.7, p[1] + 3.7, p[2] + 3.7])
             .collect();
-        let a = particle_energy(&pos, BOX, 0.0).unwrap();
-        let b = particle_energy(&shifted, BOX, 0.0).unwrap();
+        let a = trunc(&pos, None);
+        let b = trunc(&shifted, None);
         assert!(a.iter().zip(&b).all(|(x, y)| approx(*x, *y)));
     }
 
@@ -163,35 +231,215 @@ mod tests {
     fn energies_are_order_independent() {
         let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
         let rev = [pos[2], pos[1], pos[0]];
-        let a = particle_energy(&pos, BOX, 0.0).unwrap();
-        let b = particle_energy(&rev, BOX, 0.0).unwrap();
+        let a = trunc(&pos, None);
+        let b = trunc(&rev, None);
         assert!(approx(a[0], b[2]) && approx(a[1], b[1]) && approx(a[2], b[0]));
     }
 
+    // ------------- Cutoff --------------------
+
     #[test]
-    fn total_of_per_particle_energies_equals_sum_of_pairs() {
-        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
-        let e = particle_energy(&pos, BOX, 0.0).unwrap();
-        let d12 = (1.2f64 * 1.2 + 1.5 * 1.5).sqrt();
-        let expected = lj_ref(1.2) + lj_ref(1.5) + lj_ref(d12);
-        assert!(approx(e.iter().sum::<f64>(), expected));
+    fn default_cutoff_is_2_5() {
+        let e_in = trunc(&[[0.0; 3], [2.4, 0.0, 0.0]], None);
+        let e_out = trunc(&[[0.0; 3], [2.6, 0.0, 0.0]], None);
+        assert!(approx(e_in[0] + e_in[1], lj_ref(2.4)));
+        assert_eq!(e_out, vec![0.0, 0.0]);
     }
 
     #[test]
-    fn overlapping_particles_propagate_error() {
+    fn none_cutoff_equals_explicit_default() {
+        let pos = [[0.0; 3], [2.4, 0.0, 0.0], [0.0, 2.9, 0.0]];
+        assert_eq!(trunc(&pos, None), trunc(&pos, Some(DEFAULT_CUTOFF)));
+    }
+
+    #[test]
+    fn explicit_cutoff_overrides_default() {
+        // Separation 1.5: cutoff 1.2 excludes it, 1.8 includes it.
+        let pos = [[0.0; 3], [1.5, 0.0, 0.0]];
+        assert_eq!(trunc(&pos, Some(1.2)), vec![0.0, 0.0]);
+        let e = trunc(&pos, Some(1.8));
+        assert!(approx(e[0] + e[1], lj_ref(1.5)));
+    }
+
+    #[test]
+    fn pair_exactly_at_cutoff_is_included() {
+        // Condition is `dr2 > r_c2`, so equality is kept.
+        // 2.0 and 2.5 are exactly representable, so r² == r_c² exactly.
+        for rc in [2.0, 2.5] {
+            let e = trunc(&[[0.0; 3], [rc, 0.0, 0.0]], Some(rc));
+            assert!(approx(e[0] + e[1], lj_ref(rc)));
+        }
+        let e = trunc(&[[0.0; 3], [2.5, 0.0, 0.0]], None);
+        assert!(approx(e[0] + e[1], lj_ref(2.5)));
+    }
+
+    // ------------- Input validation --------------------
+
+    #[test]
+    fn invalid_cutoff_is_rejected() {
+        let pos = [[0.0; 3], [1.5, 0.0, 0.0]];
+        for rc in [0.0, -1.0, f64::NAN, f64::INFINITY, 10.0001] {
+            let r = particles_energy(&pos, BOX, Some(rc), CutoffOptions::TRUNCATED);
+            assert!(r.is_err(), "cutoff {rc} should be rejected");
+        }
+    }
+
+    #[test]
+    fn cutoff_of_exactly_half_box_is_accepted() {
+        let pos = [[0.0; 3], [1.5, 0.0, 0.0]];
+        assert!(particles_energy(&pos, BOX, Some(10.0), CutoffOptions::TRUNCATED).is_ok());
+    }
+
+    #[test]
+    fn default_cutoff_larger_than_half_box_is_rejected() {
+        // Half box = 2.0 < 2.5
+        let pos = [[0.0; 3], [1.0, 0.0, 0.0]];
+        assert!(particles_energy(&pos, 4.0, None, CutoffOptions::TRUNCATED).is_err());
+    }
+
+    #[test]
+    fn invalid_box_is_rejected_for_any_particle_count() {
+        let configs: [&[[f64; 3]]; 3] = [&[], &[[0.0; 3]], &[[0.0; 3], [1.0; 3]]];
+        for box_len in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            for pos in configs {
+                let r = particles_energy(pos, box_len, Some(1.0), CutoffOptions::TRUNCATED);
+                assert!(r.is_err(), "box {box_len}, n = {}", pos.len());
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_particles_propagate_error_for_every_option_combination() {
         // Relies on lennard_jones returning Err for dr2 = 0.
         let pos = [[1.0; 3], [1.0; 3]];
-        assert!(particle_energy(&pos, BOX, 0.0).is_err());
+        for t in [
+            CutoffOptions::TRUNCATED,
+            CutoffOptions::TAIL_CORRECTED,
+            CutoffOptions::SHIFTED,
+            CutoffOptions::SHIFTED_TAIL_CORRECTED,
+        ] {
+            assert!(particles_energy(&pos, BOX, None, t).is_err());
+        }
+    }
+
+    // ------------- Shifted potential --------------------
+
+    #[test]
+    fn shifted_pair_energy_is_reference_minus_value_at_cutoff() {
+        let (rc, r) = (2.5, 1.3);
+        let pos = [[0.0; 3], [r, 0.0, 0.0]];
+        let e = particles_energy(&pos, BOX, Some(rc), CutoffOptions::SHIFTED).unwrap();
+        assert!(approx(e[0] + e[1], lj_ref(r) - lj_ref(rc)));
     }
 
     #[test]
-    #[should_panic(expected = "box_len must be positive")]
-    fn invalid_box_panics_with_two_particles() {
-        // Only panics when at least one pair is evaluated; with n < 2 it is never checked.
-        particle_energy(&[[0.0; 3], [1.0; 3]], 0.0, 0.0).ok();
+    fn shifted_energy_is_zero_at_the_cutoff() {
+        let pos = [[0.0; 3], [2.0, 0.0, 0.0]];
+        let e = particles_energy(&pos, BOX, Some(2.0), CutoffOptions::SHIFTED).unwrap();
+        assert_eq!(e, vec![0.0, 0.0]);
     }
 
-    // ------------- Tests for system_energy --------------------
+    #[test]
+    fn shifted_energy_is_continuous_across_the_cutoff() {
+        let rc = 2.5;
+        let just_inside = [[0.0; 3], [rc - 1e-9, 0.0, 0.0]];
+        let just_outside = [[0.0; 3], [rc + 1e-9, 0.0, 0.0]];
+        let a = particles_energy(&just_inside, BOX, Some(rc), CutoffOptions::SHIFTED).unwrap();
+        let b = particles_energy(&just_outside, BOX, Some(rc), CutoffOptions::SHIFTED).unwrap();
+        assert!((a[0] + a[1]).abs() < 1e-8);
+        assert_eq!(b, vec![0.0, 0.0]);
+    }
+
+    #[test]
+    fn shifted_differs_from_truncated_by_one_constant_per_pair() {
+        // All three pairs lie inside the cutoff, so total shifts by 3 * u(r_c).
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let rc = 2.5;
+        let t: f64 = trunc(&pos, Some(rc)).iter().sum();
+        let s: f64 = particles_energy(&pos, BOX, Some(rc), CutoffOptions::SHIFTED)
+            .unwrap()
+            .iter()
+            .sum();
+        assert!(approx(s, t - 3.0 * lj_ref(rc)));
+    }
+
+    // ------------- Tail correction --------------------
+
+    #[test]
+    fn tail_formula_matches_hand_computed_value() {
+        let (rho, rc) = (0.8, 2.5);
+        let expected = (8.0 / 3.0) * PI * rho * ((1.0 / 3.0) * 2.5f64.powi(-9) - 2.5f64.powi(-3));
+        assert!(approx(tail_energy_per_particle(rho, rc), expected));
+    }
+
+    #[test]
+    fn tail_is_negative_for_typical_cutoff_and_vanishes_at_zero_density() {
+        assert!(tail_energy_per_particle(0.8, 2.5) < 0.0);
+        assert_eq!(tail_energy_per_particle(0.0, 2.5), 0.0);
+    }
+
+    #[test]
+    fn tail_corrected_adds_n_times_the_per_particle_tail() {
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let n = pos.len() as f64;
+        let rc = 2.5;
+        let t: f64 = trunc(&pos, Some(rc)).iter().sum();
+        let tc: f64 = particles_energy(&pos, BOX, Some(rc), CutoffOptions::TAIL_CORRECTED)
+            .unwrap()
+            .iter()
+            .sum();
+        let rho = n / BOX.powi(3);
+        assert!(approx(tc, t + n * tail_energy_per_particle(rho, rc)));
+    }
+
+    #[test]
+    fn tail_scales_linearly_with_density() {
+        // Two particles 3.0 apart (outside the cutoff): truncated energy is zero,
+        // so the result is the pure tail. Doubling the box lengths divides rho by 8.
+        let pos = [[0.0; 3], [3.0, 0.0, 0.0]];
+        let small = particles_energy(&pos, 20.0, Some(2.5), CutoffOptions::TAIL_CORRECTED).unwrap();
+        let large = particles_energy(&pos, 40.0, Some(2.5), CutoffOptions::TAIL_CORRECTED).unwrap();
+        assert!(approx(small[0], 8.0 * large[0]));
+    }
+
+    #[test]
+    fn tail_corrected_empty_input_is_ok() {
+        let e = particles_energy(&[], BOX, None, CutoffOptions::TAIL_CORRECTED).unwrap();
+        assert!(e.is_empty());
+    }
+
+    // ------------- Shifted + tail combined --------------------
+
+    #[test]
+    fn default_options_are_plain_truncation() {
+        assert_eq!(CutoffOptions::default(), CutoffOptions::TRUNCATED);
+    }
+
+    #[test]
+    fn shift_and_tail_are_independent_and_additive() {
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let n = pos.len() as f64;
+        let rc = 2.5;
+        let total = |o: CutoffOptions| -> f64 {
+            particles_energy(&pos, BOX, Some(rc), o)
+                .unwrap()
+                .iter()
+                .sum()
+        };
+        let base = total(CutoffOptions::TRUNCATED);
+        let shift = total(CutoffOptions::SHIFTED) - base;
+        let tail = total(CutoffOptions::TAIL_CORRECTED) - base;
+        let both = total(CutoffOptions::SHIFTED_TAIL_CORRECTED) - base;
+        assert!(approx(both, shift + tail));
+        // Each piece equals its closed form (all 3 pairs are inside the cutoff).
+        assert!(approx(shift, -3.0 * lj_ref(rc)));
+        assert!(approx(
+            tail,
+            n * tail_energy_per_particle(n / BOX.powi(3), rc)
+        ));
+    }
+
+    // ------------- system_energy --------------------
 
     #[test]
     fn system_energy_of_empty_is_zero() {
@@ -206,7 +454,7 @@ mod tests {
     #[test]
     fn system_energy_of_pair_at_minimum_is_minus_one() {
         let r = 2f64.powf(1.0 / 6.0);
-        let e = particle_energy(&[[0.0; 3], [r, 0.0, 0.0]], BOX, 0.0).unwrap();
+        let e = trunc(&[[0.0; 3], [r, 0.0, 0.0]], None);
         assert!(approx(system_energy(&e).unwrap(), -1.0));
     }
 }

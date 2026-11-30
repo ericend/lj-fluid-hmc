@@ -8,14 +8,7 @@ pub mod pbc;
 use pyo3::prelude::*;
 
 #[pymodule]
-fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    // Periodic boundary conditions
-    m.add_function(wrap_pyfunction!(pbc::minimum_image, m)?)?;
-    m.add_function(wrap_pyfunction!(pbc::wrap_pbc, m)?)?;
-
-    // Math & numerical utilities
-    m.add_function(wrap_pyfunction!(integrator::velocity_backwards, m)?)?;
-
+fn _core(_m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 

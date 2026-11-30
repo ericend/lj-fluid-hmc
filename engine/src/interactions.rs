@@ -10,17 +10,23 @@
 /// ```
 ///
 /// where `r*` is the Euclidean norm of the displacement vector in reduced units.
+/// # Arguments
 ///
+/// * `dr2` - the squared distance between two particles.
 /// # Errors
 ///
 /// Returns `Err` if `dr2` is zero, negative or NaN.
+///
+/// # References
+///
+/// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq. (3.2.10), p. 41. Academic Press.
 pub fn lennard_jones(dr2: f64) -> Result<f64, &'static str> {
     if dr2.is_nan() || dr2 <= 0.0 {
         return Err("Lennard-Jones potential requires a positive squared separation");
     }
 
     let inv_dr2 = 1.0 / dr2;
-    let inv_r6 = inv_dr2 * inv_dr2 * inv_dr2;
+    let inv_r6 = inv_dr2.powi(3);
     let inv_r12 = inv_r6 * inv_r6;
 
     Ok(4.0 * (inv_r12 - inv_r6))
