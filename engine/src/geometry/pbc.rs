@@ -1,3 +1,23 @@
+//! Periodic boundary conditions and minimum image convention.
+
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+
+/// Wrap a coordinate vector `r` back into the primary cubic simulation cell `[0, box_length)`.
+#[pyfunction]
+#[pyo3(signature = (r, box_length))]
+pub fn wrap_pbc(r: [f64; 3], box_length: f64) -> PyResult<[f64; 3]> {
+    if box_length <= 0.0 {
+        return Err(PyValueError::new_err("Box length must be positive"));
+    }
+
+    Ok([
+        r[0].rem_euclid(box_length),
+        r[1].rem_euclid(box_length),
+        r[2].rem_euclid(box_length),
+    ])
+}
+
 /// Squared distance between two particles in a periodic cubic box, using the
 /// minimum image convention.
 ///
@@ -61,6 +81,17 @@ pub fn interatomic_distance_sq(a: [f64; 3], b: [f64; 3], box_len: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::test_helpers::close;
+
+    // ------------- Tests for wrap_pbc --------------------
+
+    #[test]
+    fn test_wrap_pbc() {
+        let r = [11.5, -2.5, 0.0];
+        let res = wrap_pbc(r, 10.0).unwrap();
+        assert!((res[0] - 1.5).abs() < 1e-12);
+        assert!((res[1] - 7.5).abs() < 1e-12);
+        assert!((res[2] - 0.0).abs() < 1e-12);
+    }
 
     // ------------- Tests for interatomic_distance_sq --------------------
     #[test]

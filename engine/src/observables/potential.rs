@@ -1,5 +1,6 @@
 use std::f64::consts::PI;
 
+use super::pressure::tail_pressure;
 use crate::geometry::interatomic_distance_sq;
 use crate::interactions::{lj_inverse_powers, lj_potential, lj_virial};
 
@@ -66,29 +67,6 @@ pub fn tail_energy_per_particle(rho: f64, r_c: f64) -> f64 {
     (8.0 / 3.0) * PI * rho * ((1.0 / 3.0) * inv_r_c9 - inv_r_c3)
 }
 
-/// Computes the long-range tail correction to the **pressure** in reduced
-/// units (`ε/σ³`).
-///
-/// Assumes an isotropic radial distribution (`g(r) = 1`) beyond the cutoff
-/// radius `r_c`:
-///
-/// ```text
-/// P_tail = (16/3) π ρ² [ (2/3) r_c⁻⁹ − r_c⁻³ ]
-/// ```
-///
-/// The matching correction to the total virial is `W_tail = 3 V P_tail`, since
-/// `P = (N T + W/3) / V`. Like [`tail_energy_per_particle`], it is meant for
-/// the plain truncated potential. A constant energy shift has no force, so the
-/// pressure correction is unaffected by it.
-///
-/// # References
-/// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.2.8), p. 38. Academic Press.
-pub fn tail_pressure(rho: f64, r_c: f64) -> f64 {
-    let inv_r_c3 = 1.0 / r_c.powi(3);
-    let inv_r_c9 = inv_r_c3.powi(3);
-    (16.0 / 3.0) * PI * rho * rho * ((2.0 / 3.0) * inv_r_c9 - inv_r_c3)
-}
-
 /// Per-particle energies and the total virial from a single pass over pairs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Energetics {
@@ -117,7 +95,7 @@ impl Energetics {
 ///   so the sum of `particle_energies` is the total pair energy.
 /// * **Virial:** the pair virial `w = −r dU/dr` is summed once per pair, with
 ///   no split. Together with the kinetic temperature it gives the pressure
-///   (see [`pressure`]).
+///   (see [`super::pressure::pressure`]).
 ///
 /// # Arguments
 ///
@@ -230,36 +208,6 @@ pub fn particles_energy(
 /// calculated by `particles_energy`.
 pub fn system_energy(energies: &[f64]) -> Result<f64, &'static str> {
     Ok(energies.iter().sum())
-}
-
-/// Pressure in reduced units (`ε/σ³`) from the virial.
-///
-/// ```text
-/// P = (N T + W/3) / V,    V = box_len³
-/// ```
-///
-/// For an instantaneous pressure from kinetic energies, pass the kinetic
-/// temperature `T = 2K / (3N)`. Pass the virial from [`energy_and_virial`],
-/// which already includes the tail term if it was requested.
-///
-/// # Errors
-///
-/// Returns `Err` if `box_len` is not positive and finite, or if `temperature`
-/// is negative or not finite.
-pub fn pressure(
-    n: usize,
-    box_len: f64,
-    temperature: f64,
-    virial: f64,
-) -> Result<f64, &'static str> {
-    if !(box_len > 0.0 && box_len.is_finite()) {
-        return Err("box_len must be positive and finite");
-    }
-    if !(temperature >= 0.0 && temperature.is_finite()) {
-        return Err("temperature must be non-negative and finite");
-    }
-    let volume = box_len.powi(3);
-    Ok((n as f64 * temperature + virial / 3.0) / volume)
 }
 
 #[cfg(test)]
@@ -675,22 +623,6 @@ mod tests {
         );
     }
 
-    // ------------- Pressure tail --------------------
-
-    #[test]
-    fn tail_pressure_matches_hand_computed_value() {
-        let (rho, rc) = (0.8, 2.5);
-        let expected =
-            (16.0 / 3.0) * PI * rho * rho * ((2.0 / 3.0) * 2.5f64.powi(-9) - 2.5f64.powi(-3));
-        assert!(approx(tail_pressure(rho, rc), expected));
-    }
-
-    #[test]
-    fn tail_pressure_is_negative_and_vanishes_at_zero_density() {
-        assert!(tail_pressure(0.8, 2.5) < 0.0);
-        assert_eq!(tail_pressure(0.0, 2.5), 0.0);
-    }
-
     #[test]
     fn tail_corrected_virial_adds_three_v_times_tail_pressure() {
         // Pair outside the cutoff: the pair virial is zero, so only the tail remains.
@@ -711,27 +643,5 @@ mod tests {
         let a = full(&pos, Some(2.5), CutoffOptions::TAIL_CORRECTED);
         let b = full(&pos, Some(2.5), CutoffOptions::SHIFTED_TAIL_CORRECTED);
         assert!(approx(a.virial, b.virial));
-    }
-
-    // ------------- pressure --------------------
-
-    #[test]
-    fn non_interacting_gas_obeys_the_ideal_gas_law() {
-        // W = 0  =>  P = N T / V = 100 · 1.5 / 1000
-        assert!(approx(pressure(100, 10.0, 1.5, 0.0).unwrap(), 0.15));
-    }
-
-    #[test]
-    fn virial_adds_a_third_of_w_over_v() {
-        // (10 · 1.0 + 30 / 3) / 1000 = 0.02
-        assert!(approx(pressure(10, 10.0, 1.0, 30.0).unwrap(), 0.02));
-    }
-
-    #[test]
-    fn pressure_rejects_bad_box_or_temperature() {
-        assert!(pressure(10, 0.0, 1.0, 0.0).is_err());
-        assert!(pressure(10, f64::NAN, 1.0, 0.0).is_err());
-        assert!(pressure(10, 10.0, -1.0, 0.0).is_err());
-        assert!(pressure(10, 10.0, f64::INFINITY, 0.0).is_err());
     }
 }
