@@ -1,6 +1,7 @@
 //! PyO3 module bindings for the Lennard-Jones simulation physics kernel.
 
 pub mod energy;
+pub mod geometry;
 pub mod integrator;
 pub mod interactions;
 pub mod pbc;
@@ -17,3 +18,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     Ok(())
 }
+
+#[cfg(test)]
+pub mod test_helpers;

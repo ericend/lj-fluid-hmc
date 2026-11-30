@@ -1,100 +1,44 @@
-use std::vec;
-
+use crate::geometry::interatomic_distance_sq;
 use crate::interactions::lennard_jones;
-/// Calculates the squared distance between two particles in a periodic cubic
-/// box, using the minimum image convention, in reduced units of `sigma²`.
+/// Per-particle Lennard-Jones energy in reduced units (truncated, no tail
+/// correction).
 ///
-/// Each component of the separation `Δ = a − b` is wrapped to the nearest
-/// periodic image:
-///
-/// ```text
-/// Δ ← Δ − L · round(Δ / L)
-/// ```
-///
-/// so every component lies in `[−L/2, L/2]`. The result is the squared
-/// Euclidean norm of the wrapped separation divided by `sigma²`, which is
-/// dimensionless:
-///
-/// ```text
-/// r*² = |Δ|² / σ²
-/// ```
-///
-/// Positions may lie outside the box, since wrapping handles any number of
-/// box lengths.
+/// Each pair energy is split evenly between the two particles, so the sum of
+/// the returned vector equals the total pair energy of the system.
 ///
 /// # Arguments
 ///
-/// * `a`, `b` - Particle positions `[x, y, z]`.
-/// * `box_len` - Side length of the cubic box, in the same units as the positions.
-/// * `sigma` - Lennard-Jones size parameter: the separation at which the pair
-///   potential is zero. Must use the same length units as the positions.
+/// * `positions` - Particle positions, in units of σ.
+/// * `box_len` - Side length of the cubic box, in units of σ.
+/// * `cutoff_radius` - Cutoff in units of σ. Pass `0.0` for the default of 2.5.
 ///
 /// # Panics
 ///
-/// Panics if `box_len` or `sigma` is not positive and finite.
-///
-/// # Examples
-///
-/// ```
-/// use energy::interatomic_distance_sq;
-///
-/// // 0.2 apart through the boundary (not 9.8), so |Δ|² = 0.04.
-/// // With sigma = 2.0 the reduced value is 0.04 / 4 = 0.01.
-/// let r2 = interatomic_distance_sq([0.1, 0.0, 0.0], [9.9, 0.0, 0.0], 10.0, 2.0);
-/// assert!((r2 - 0.01).abs() < 1e-12);
-/// ```
-///
-/// ```should_panic
-/// use energy::interatomic_distance_sq;
-/// interatomic_distance_sq([0.0; 3], [1.0; 3], 0.0, 1.0); // bad box_len
-/// ```
-///
-/// ```should_panic
-/// use energy::interatomic_distance_sq;
-/// interatomic_distance_sq([0.0; 3], [1.0; 3], 10.0, 0.0); // bad sigma
-/// ```
-pub fn interatomic_distance_sq(a: [f64; 3], b: [f64; 3], box_len: f64, sigma: f64) -> f64 {
-    assert!(
-        box_len > 0.0 && box_len.is_finite(),
-        "box_len must be positive and finite, got {box_len}"
-    );
-    assert!(
-        sigma > 0.0 && sigma.is_finite(),
-        "sigma must be positive and finite, got {sigma}"
-    );
-
-    let inv_box = 1.0 / box_len;
-
-    let mut dx = a[0] - b[0];
-    let mut dy = a[1] - b[1];
-    let mut dz = a[2] - b[2];
-
-    dx -= box_len * (dx * inv_box).round();
-    dy -= box_len * (dy * inv_box).round();
-    dz -= box_len * (dz * inv_box).round();
-
-    (dx * dx + dy * dy + dz * dz) / (sigma * sigma)
-}
-
+/// Panics (via `interatomic_distance_sq`) if `box_len` is not positive and
+/// finite and at least one pair is evaluated.
 pub fn particle_energy(
     positions: &[[f64; 3]],
     box_len: f64,
-    sigma: f64,
-    cutoff: f64,
+    cutoff_radius: f64,
 ) -> Result<Vec<f64>, &'static str> {
     let n = positions.len();
     let mut energies = vec![0.0; n];
-    let r_c = if cutoff != 0.0 { cutoff } else { 2.5 * sigma };
+    // Reduced units (multiples of σ). 0.0 selects the default 2.5.
+    let r_c = if cutoff_radius != 0.0 {
+        cutoff_radius
+    } else {
+        2.5
+    };
     let r_c2 = r_c * r_c;
 
     for i in 0..n {
         for j in (i + 1)..n {
-            let dr = interatomic_distance_sq(positions[i], positions[j], box_len, sigma);
-            if dr > r_c2 {
-                continue; // Truncation
+            let dr2 = interatomic_distance_sq(positions[i], positions[j], box_len);
+            if dr2 > r_c2 {
+                continue; // Truncation; Do we need to add tail-correction?
             }
-            let u = lennard_jones(dr)?;
-            let half = 0.5 * u;
+            let u = lennard_jones(dr2)?;
+            let half = 0.5 * u; // Only count half so we don't overcount.
             energies[i] += half;
             energies[j] += half;
         }
@@ -102,101 +46,167 @@ pub fn particle_energy(
     Ok(energies)
 }
 
-/// Return the full system energy by summing over each particles energy calculated using
-/// lennard-jones potential in ```particle_energy ```
-pub fn system_energy(
-    positions: &[[f64; 3]],
-    box_len: f64,
-    sigma: f64,
-) -> Result<f64, &'static str> {
-    Ok(particle_energy(positions, box_len, sigma, r_c)?
-        .iter()
-        .sum())
+/// Return the full system energy by summing over each particle's energy
+/// calculated using the Lennard-Jones potential in `particle_energy`.
+pub fn system_energy(energies: &[f64]) -> Result<f64, &'static str> {
+    Ok(energies.iter().sum())
 }
 
-/// -------------Test for interatomic distance func. --------------------
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Floating-point comparison with an absolute tolerance.
-    fn close(a: f64, b: f64) -> bool {
-        (a - b).abs() < 1e-12
-    }
-
-    // Most tests use sigma = 1.0 so the result is the plain squared distance.
+    use crate::test_helpers::{approx, lj_ref};
+    const BOX: f64 = 20.0;
 
     #[test]
-    fn identical_points_have_zero_distance() {
-        let p = [1.0, 1.0, 1.0];
-        assert_eq!(interatomic_distance_sq(p, p, 1.0, 1.0), 0.0);
+    fn empty_input_gives_empty_energies() {
+        assert!(particle_energy(&[], BOX, 0.0).unwrap().is_empty());
     }
 
     #[test]
-    fn no_wrapping_within_half_box() {
-        // 3-4-5 triangle: r² = 25
-        let r2 = interatomic_distance_sq([0.0; 3], [3.0, 4.0, 0.0], 100.0, 1.0);
-        assert!(close(r2, 25.0));
+    fn single_particle_has_zero_energy() {
+        let e = particle_energy(&[[1.0, 2.0, 3.0]], BOX, 0.0).unwrap();
+        assert_eq!(e, vec![0.0]);
     }
 
     #[test]
-    fn wraps_across_boundary() {
-        let r2 = interatomic_distance_sq([0.1, 0.0, 0.0], [9.9, 0.0, 0.0], 10.0, 1.0);
-        assert!(close(r2, 0.04)); // not 9.8² = 96.04
+    fn pair_at_potential_minimum_splits_evenly() {
+        let r = 2f64.powf(1.0 / 6.0); // u = -1
+        let pos = [[0.0; 3], [r, 0.0, 0.0]];
+        let e = particle_energy(&pos, BOX, 0.0).unwrap();
+        assert!(approx(e[0], -0.5) && approx(e[1], -0.5));
     }
 
     #[test]
-    fn wraps_in_every_axis() {
-        let r2 = interatomic_distance_sq([0.1; 3], [9.9; 3], 10.0, 1.0);
-        assert!(close(r2, 3.0 * 0.2 * 0.2));
+    fn pair_energy_matches_reference_over_a_range() {
+        for r in [0.9, 1.0, 1.3, 2.0, 2.4] {
+            let pos = [[0.0; 3], [0.0, r, 0.0]];
+            let e = particle_energy(&pos, BOX, 0.0).unwrap();
+            assert!(approx(e[0], e[1]));
+            assert!(approx(e[0] + e[1], lj_ref(r)));
+        }
     }
 
     #[test]
-    fn handles_positions_outside_the_box() {
-        // 25.1 ≡ 5.1 in a box of 10, which is 0.2 from 4.9
-        let r2 = interatomic_distance_sq([25.1, 0.0, 0.0], [4.9, 0.0, 0.0], 10.0, 1.0);
-        assert!(close(r2, 0.04));
+    fn default_cutoff_is_2_5() {
+        let inside = [[0.0; 3], [2.4, 0.0, 0.0]];
+        let outside = [[0.0; 3], [2.6, 0.0, 0.0]];
+        let e_in = particle_energy(&inside, BOX, 0.0).unwrap();
+        let e_out = particle_energy(&outside, BOX, 0.0).unwrap();
+        assert!(approx(e_in[0] + e_in[1], lj_ref(2.4)));
+        assert_eq!(e_out, vec![0.0, 0.0]);
     }
 
     #[test]
-    fn is_symmetric() {
-        let a = [0.3, 7.2, 9.9];
-        let b = [8.8, 1.1, 0.4];
-        assert!(close(
-            interatomic_distance_sq(a, b, 10.0, 1.0),
-            interatomic_distance_sq(b, a, 10.0, 1.0),
-        ));
+    fn zero_cutoff_equals_explicit_2_5() {
+        let pos = [[0.0; 3], [2.4, 0.0, 0.0], [0.0, 2.9, 0.0]];
+        let a = particle_energy(&pos, BOX, 0.0).unwrap();
+        let b = particle_energy(&pos, BOX, 2.5).unwrap();
+        assert_eq!(a, b);
     }
 
     #[test]
-    fn never_exceeds_half_box_diagonal() {
-        // Max minimum-image distance is √3·L/2, so r² = 3·(L/2)² = 75
-        let r2 = interatomic_distance_sq([0.0; 3], [5.0; 3], 10.0, 1.0);
-        assert!(close(r2, 75.0));
+    fn explicit_cutoff_overrides_default() {
+        // Separation 1.5: cutoff 1.2 excludes it, 1.8 includes it.
+        let pos = [[0.0; 3], [1.5, 0.0, 0.0]];
+        assert_eq!(particle_energy(&pos, BOX, 1.2).unwrap(), vec![0.0, 0.0]);
+        let e = particle_energy(&pos, BOX, 1.8).unwrap();
+        assert!(approx(e[0] + e[1], lj_ref(1.5)));
     }
 
     #[test]
-    fn reduced_units_scale_by_sigma_squared() {
-        // 3-4-5 triangle with sigma = 2: 25 / 4 = 6.25 (dividing by sigma gives 12.5)
-        let r2 = interatomic_distance_sq([0.0; 3], [3.0, 4.0, 0.0], 100.0, 2.0);
-        assert!(close(r2, 6.25));
+    fn pair_exactly_at_cutoff_is_included() {
+        // Condition is `dr2 > r_c2`, so equality is kept.
+        // 2.0 and 2.5 are exactly representable, so r² == r_c² exactly.
+        for rc in [2.0, 2.5] {
+            let pos = [[0.0; 3], [rc, 0.0, 0.0]];
+            let e = particle_energy(&pos, BOX, rc).unwrap();
+            assert!(approx(e[0] + e[1], lj_ref(rc)));
+        }
+        // Same for the default cutoff.
+        let pos = [[0.0; 3], [2.5, 0.0, 0.0]];
+        let e = particle_energy(&pos, BOX, 0.0).unwrap();
+        assert!(approx(e[0] + e[1], lj_ref(2.5)));
+    }
+
+    #[test]
+    fn minimum_image_is_applied() {
+        let pos = [[0.4, 0.0, 0.0], [BOX - 0.8, 0.0, 0.0]]; // 1.2 apart via the boundary
+        let e = particle_energy(&pos, BOX, 0.0).unwrap();
+        assert!(approx(e[0] + e[1], lj_ref(1.2)));
+    }
+
+    #[test]
+    fn three_particles_sum_pair_contributions() {
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let e = particle_energy(&pos, BOX, 0.0).unwrap();
+        let (d01, d02) = (1.2, 1.5);
+        let d12 = (1.2f64 * 1.2 + 1.5 * 1.5).sqrt();
+        assert!(approx(e[0], 0.5 * (lj_ref(d01) + lj_ref(d02))));
+        assert!(approx(e[1], 0.5 * (lj_ref(d01) + lj_ref(d12))));
+        assert!(approx(e[2], 0.5 * (lj_ref(d02) + lj_ref(d12))));
+    }
+
+    #[test]
+    fn energies_are_translation_invariant() {
+        let pos = [[1.0, 1.0, 1.0], [2.1, 1.0, 1.0], [1.0, 2.3, 1.5]];
+        let shifted: Vec<[f64; 3]> = pos
+            .iter()
+            .map(|p| [p[0] + 3.7, p[1] + 3.7, p[2] + 3.7])
+            .collect();
+        let a = particle_energy(&pos, BOX, 0.0).unwrap();
+        let b = particle_energy(&shifted, BOX, 0.0).unwrap();
+        assert!(a.iter().zip(&b).all(|(x, y)| approx(*x, *y)));
+    }
+
+    #[test]
+    fn energies_are_order_independent() {
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let rev = [pos[2], pos[1], pos[0]];
+        let a = particle_energy(&pos, BOX, 0.0).unwrap();
+        let b = particle_energy(&rev, BOX, 0.0).unwrap();
+        assert!(approx(a[0], b[2]) && approx(a[1], b[1]) && approx(a[2], b[0]));
+    }
+
+    #[test]
+    fn total_of_per_particle_energies_equals_sum_of_pairs() {
+        let pos = [[0.0; 3], [1.2, 0.0, 0.0], [0.0, 1.5, 0.0]];
+        let e = particle_energy(&pos, BOX, 0.0).unwrap();
+        let d12 = (1.2f64 * 1.2 + 1.5 * 1.5).sqrt();
+        let expected = lj_ref(1.2) + lj_ref(1.5) + lj_ref(d12);
+        assert!(approx(e.iter().sum::<f64>(), expected));
+    }
+
+    #[test]
+    fn overlapping_particles_propagate_error() {
+        // Relies on lennard_jones returning Err for dr2 = 0.
+        let pos = [[1.0; 3], [1.0; 3]];
+        assert!(particle_energy(&pos, BOX, 0.0).is_err());
     }
 
     #[test]
     #[should_panic(expected = "box_len must be positive")]
-    fn zero_box_panics() {
-        interatomic_distance_sq([0.0; 3], [1.0; 3], 0.0, 1.0);
+    fn invalid_box_panics_with_two_particles() {
+        // Only panics when at least one pair is evaluated; with n < 2 it is never checked.
+        particle_energy(&[[0.0; 3], [1.0; 3]], 0.0, 0.0).ok();
+    }
+
+    // ------------- Tests for system_energy --------------------
+
+    #[test]
+    fn system_energy_of_empty_is_zero() {
+        assert_eq!(system_energy(&[]).unwrap(), 0.0);
     }
 
     #[test]
-    #[should_panic(expected = "box_len must be positive")]
-    fn nan_box_panics() {
-        interatomic_distance_sq([0.0; 3], [1.0; 3], f64::NAN, 1.0);
+    fn system_energy_sums_particle_energies() {
+        assert!(approx(system_energy(&[-0.5, -0.5, 0.25]).unwrap(), -0.75));
     }
 
     #[test]
-    #[should_panic(expected = "sigma must be positive")]
-    fn zero_sigma_panics() {
-        interatomic_distance_sq([0.0; 3], [1.0; 3], 10.0, 0.0);
+    fn system_energy_of_pair_at_minimum_is_minus_one() {
+        let r = 2f64.powf(1.0 / 6.0);
+        let e = particle_energy(&[[0.0; 3], [r, 0.0, 0.0]], BOX, 0.0).unwrap();
+        assert!(approx(system_energy(&e).unwrap(), -1.0));
     }
 }
