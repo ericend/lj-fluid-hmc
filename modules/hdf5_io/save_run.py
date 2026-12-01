@@ -312,7 +312,7 @@ def save_stage_results(
     path: str | Path,
     run_id: str,
     method: object,
-    results: Any,
+    results: Any,  # noqa: ANN401
 ) -> None:
     """
     Write final positions, observable trajectories, and summary metrics to ``run_id``.

@@ -2,6 +2,7 @@
 from datetime import datetime
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 
 from analysis.plotting import plot_positions_3d
@@ -30,7 +31,7 @@ def main() -> None:
     # Stage 1: Melt and equilibrate from FCC lattice at T = 90 K
     # ------------------------------------------------------------------
     params_90k = SimulationParameters(
-        SIInput(temperature=90.0, n_iter=5_000, n_eq=1_000, jiggle=0.050, seed=42)
+        SIInput(temperature=90.0, n_iter=5_000, n_eq=1_000, jiggle=0.000, seed=42)
     )
     params_90k.print_parameters()
 
@@ -46,6 +47,7 @@ def main() -> None:
         start_positions, params_90k.l_box_red, axis_label=r"$\sigma$", view="010"
     )
     fig.savefig(PLOTS_DIR / "Starting_pos.png")
+    plt.close(fig)
 
     res_90k = run_simulation(SimMethod.Mc, start_positions, params_90k)
     save_run.save_stage_results(exp_path, run_0, SimMethod.Mc, res_90k)
@@ -71,12 +73,19 @@ def main() -> None:
     print(f"[{run_1}] {res_120k}")
 
     # ------------------------------------------------------------------
-    # Inspect stored runs
+    # Inspect stored runs and plot final configurations
     # ------------------------------------------------------------------
     for run_id in save_run.list_runs(exp_path):
         p = save_run.load_parameters(exp_path, run_id)
         u_red = save_run.read_dataset(exp_path, "observables/potential_energy", run_id)
+        final_positions = save_run.read_dataset(exp_path, "positions/final", run_id)
         print(f"{run_id}: T = {p.temperature_SI:.1f} K | <U*> = {np.mean(u_red):.2f}")
+
+        fig, _ = plot_positions_3d(
+            final_positions, p.l_box_red, axis_label=r"$\sigma$", view="010"
+        )
+        fig.savefig(PLOTS_DIR / f"Final_pos_{run_id}.png")
+        plt.close(fig)
 
 
 if __name__ == "__main__":
