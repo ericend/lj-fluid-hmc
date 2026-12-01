@@ -19,5 +19,5 @@ class SimulationResult:
     step_size: float
     virials: list[float]
 
-def run_simulation(method, positions, params, shifted=False, tail_correction=True):
+def run_simulation(method, positions, params, shifted=False, tail_correction=True, progress=True):
     ...

@@ -1,3 +1,6 @@
+use std::io::{self, Write};
+use std::time::{Duration, Instant};
+
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -5,6 +8,17 @@ use super::{ReducedParams, SimulationResult};
 use crate::observables::potential::{
     particle_i_energy, particle_potential_and_virial, CutoffOptions,
 };
+
+const UPDATE_INTERVAL: Duration = Duration::from_millis(250);
+const BAR_WIDTH: usize = 24;
+
+/// Formats a fixed-width ASCII/Unicode progress bar `[████████░░░░░░░░]`.
+fn progress_bar(current: usize, total: usize) -> String {
+    let filled = (current.min(total) * BAR_WIDTH)
+        .checked_div(total)
+        .unwrap_or(BAR_WIDTH);
+    format!("[{}{}]", "█".repeat(filled), "░".repeat(BAR_WIDTH - filled))
+}
 
 /// Attempts one single-particle Metropolis displacement in the NVT ensemble.
 pub fn mc_move<R: Rng + ?Sized>(
@@ -48,42 +62,61 @@ pub fn mc_move<R: Rng + ?Sized>(
 /// Tunes `max_disp` on a scratch copy so the per-sweep acceptance rate lands in `[0.30, 0.50]`.
 fn tune_max_disp<R: Rng + ?Sized>(
     initial_positions: &[[f64; 3]],
-    box_len: f64,
-    beta: f64,
-    initial_max_disp: f64,
-    cutoff_radius: Option<f64>,
+    params: &ReducedParams,
     options: CutoffOptions,
+    progress: bool,
     rng: &mut R,
 ) -> Result<f64, &'static str> {
-    let n = initial_positions.len();
-    let mut scratch = initial_positions.to_vec();
-    let mut max_disp = initial_max_disp.clamp(1e-4, 0.5 * box_len);
+    const MAX_TUNE_SWEEPS: usize = 500;
 
-    for sweep in 1..=500 {
+    let n = initial_positions.len();
+    let box_len = params.l_box_red;
+    let beta = 1.0 / params.temperature_red;
+    let cutoff = Some(params.r_cut_red);
+
+    let mut scratch = initial_positions.to_vec();
+    let mut max_disp = params.max_disp_red.clamp(1e-4, 0.5 * box_len);
+
+    let mut last_print = Instant::now();
+    let mut final_sweep = 0usize;
+    let mut last_acc = 0.0;
+
+    for sweep in 1..=MAX_TUNE_SWEEPS {
+        final_sweep = sweep;
         let mut accepted = 0usize;
         for _ in 0..n {
-            if mc_move(
-                &mut scratch,
-                box_len,
-                max_disp,
-                beta,
-                cutoff_radius,
-                options,
-                rng,
-            )? {
+            if mc_move(&mut scratch, box_len, max_disp, beta, cutoff, options, rng)? {
                 accepted += 1;
             }
         }
 
-        let acc_rate = accepted as f64 / n as f64;
-        if sweep >= 20 && (0.30..=0.50).contains(&acc_rate) {
+        last_acc = accepted as f64 / n as f64;
+        if progress && last_print.elapsed() >= UPDATE_INTERVAL {
+            let bar = progress_bar(sweep, MAX_TUNE_SWEEPS);
+            eprint!(
+                "\r[MC Tune] {bar} {sweep:>3}/{MAX_TUNE_SWEEPS} | dr_max = {max_disp:.4} | acc = {:>4.1}%   ",
+                100.0 * last_acc
+            );
+            let _ = io::stderr().flush();
+            last_print = Instant::now();
+        }
+
+        if sweep >= 20 && (0.30..=0.50).contains(&last_acc) {
             break;
         }
-        if acc_rate > 0.50 {
+        if last_acc > 0.50 {
             max_disp = (max_disp * 1.05).min(0.5 * box_len);
-        } else if acc_rate < 0.30 {
+        } else if last_acc < 0.30 {
             max_disp = (max_disp * 0.95).max(1e-4);
         }
+    }
+
+    if progress {
+        let bar = progress_bar(final_sweep, final_sweep);
+        eprintln!(
+            "\r[MC Tune] {bar} {final_sweep}/{final_sweep} sweeps | dr_max = {max_disp:.4} | acc = {:>4.1}%   ",
+            100.0 * last_acc
+        );
     }
 
     Ok(max_disp)
@@ -94,6 +127,7 @@ pub fn run_mc(
     positions: &mut [[f64; 3]],
     params: &ReducedParams,
     options: CutoffOptions,
+    progress: bool,
 ) -> Result<SimulationResult, &'static str> {
     let n = positions.len();
     if n == 0 {
@@ -113,42 +147,48 @@ pub fn run_mc(
     }
 
     let cutoff = Some(params.r_cut_red);
-    // Validate box, cutoff, and initial configuration upfront
     particle_potential_and_virial(positions, params.l_box_red, cutoff, options)?;
 
     let mut rng = ChaCha8Rng::seed_from_u64(params.seed);
     let beta = 1.0 / params.temperature_red;
 
     let max_disp = if params.tune_mc {
-        tune_max_disp(
-            positions,
-            params.l_box_red,
-            beta,
-            params.max_disp_red,
-            cutoff,
-            options,
-            &mut rng,
-        )?
+        tune_max_disp(positions, params, options, progress, &mut rng)?
     } else {
         params.max_disp_red
     };
 
     // 1. Equilibration phase (discarded)
-    for _ in 0..params.n_eq {
-        for _ in 0..n {
-            mc_move(
-                positions,
-                params.l_box_red,
-                max_disp,
-                beta,
-                cutoff,
-                options,
-                &mut rng,
-            )?;
+    if params.n_eq > 0 {
+        let mut last_print = Instant::now();
+        for sweep in 1..=params.n_eq {
+            for _ in 0..n {
+                mc_move(
+                    positions,
+                    params.l_box_red,
+                    max_disp,
+                    beta,
+                    cutoff,
+                    options,
+                    &mut rng,
+                )?;
+            }
+            if progress && last_print.elapsed() >= UPDATE_INTERVAL {
+                let bar = progress_bar(sweep, params.n_eq);
+                let pct = 100.0 * sweep as f64 / params.n_eq as f64;
+                eprint!("\r[MC Eq]   {bar} {sweep}/{0} ({pct:5.1}%)   ", params.n_eq);
+                let _ = io::stderr().flush();
+                last_print = Instant::now();
+            }
+        }
+        if progress {
+            let bar = progress_bar(params.n_eq, params.n_eq);
+            eprintln!("\r[MC Eq]   {bar} {0}/{0} (100.0%)          ", params.n_eq);
         }
     }
 
     // 2. Production phase
+    let mut last_print = Instant::now();
     let n_prod = params.n_iter - params.n_eq;
     let n_samples = n_prod / params.n_sample;
     let mut potential_energies = Vec::with_capacity(n_samples);
@@ -176,9 +216,25 @@ pub fn run_mc(
             potential_energies.push(energetics.potential_energy());
             virials.push(energetics.virial);
         }
+
+        if progress && last_print.elapsed() >= UPDATE_INTERVAL {
+            let bar = progress_bar(sweep, n_prod);
+            let pct = 100.0 * sweep as f64 / n_prod as f64;
+            let acc = 100.0 * accepted_moves as f64 / (sweep * n) as f64;
+            eprint!("\r[MC Prod] {bar} {sweep}/{n_prod} ({pct:5.1}%) | acc = {acc:4.1}%   ");
+            let _ = io::stderr().flush();
+            last_print = Instant::now();
+        }
     }
 
     let acceptance_ratio = accepted_moves as f64 / (n_prod * n) as f64;
+    if progress {
+        let bar = progress_bar(n_prod, n_prod);
+        eprintln!(
+            "\r[MC Prod] {bar} {n_prod}/{n_prod} (100.0%) | acc = {:4.1}%   ",
+            100.0 * acceptance_ratio
+        );
+    }
 
     Ok(SimulationResult {
         positions: positions.to_vec(),

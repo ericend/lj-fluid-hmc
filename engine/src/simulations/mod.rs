@@ -48,6 +48,7 @@ pub struct SimulationResult {
     params,
     shifted = false,
     tail_correction = true,
+    progress = true,
 ))]
 pub fn run_simulation(
     method: SimMethod,
@@ -55,6 +56,7 @@ pub fn run_simulation(
     params: ReducedParams,
     shifted: bool,
     tail_correction: bool,
+    progress: bool,
 ) -> PyResult<SimulationResult> {
     let options = CutoffOptions {
         shifted,
@@ -63,7 +65,7 @@ pub fn run_simulation(
 
     match method {
         SimMethod::Mc => {
-            mc::run_mc(&mut positions, &params, options).map_err(PyValueError::new_err)
+            mc::run_mc(&mut positions, &params, options, progress).map_err(PyValueError::new_err)
         }
         SimMethod::Hmc => {
             hmc::run_hmc(&mut positions, &params, options).map_err(PyValueError::new_err)
