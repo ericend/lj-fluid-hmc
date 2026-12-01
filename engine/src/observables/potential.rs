@@ -207,6 +207,7 @@ pub fn particles_energy(
 /// Return the full system energy by summing over each particle's energy
 /// calculated by `particles_energy`.
 pub fn system_energy(energies: &[f64]) -> Result<f64, &'static str> {
+    // TODO:
     Ok(energies.iter().sum())
 }
 

@@ -6,7 +6,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 if TYPE_CHECKING:
-    from modules.system_init.system import SimulationParameters
+    from modules.system_init.parameters import SimulationParameters
 
 # The 4 atoms of one cubic FCC cell (fractional coordinates): one at the
 # corner and one at the centre of each of three faces.
@@ -17,7 +17,10 @@ _FCC_BASIS = np.array(
 
 def fcc(parameters: SimulationParameters) -> NDArray[np.float64]:
     """
-    Place N = 4 * n_cells**3 particles on an FCC lattice in a periodic cube.
+    Place ``parameters.n_particles`` particles on an FCC lattice in a periodic cube.
+
+    The particle count is N = 4 * n_cells**3, where ``n_cells`` (unit cells per
+    side) is derived from ``n_particles`` by `SimulationParameters`.
 
     Everything is read from ``parameters`` in reduced units, so no unit
     conversion happens here. The box length is ``parameters.l_box_red``
@@ -38,7 +41,7 @@ def fcc(parameters: SimulationParameters) -> NDArray[np.float64]:
     """
     n = parameters.n_cells
     box = parameters.l_box_red
-    a = box / n  # cubic cell edge in sigma
+    a = box / n  # cubic cell edge in units of sigma
 
     # Cell indices (i, j, k), shape (n^3, 1, 3); broadcasts against the
     # basis (4, 3) -> (n^3, 4, 3).
