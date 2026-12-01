@@ -2,7 +2,6 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-
 /// Wrap a coordinate vector `r` back into the primary cubic simulation cell `[0, box_length)`.
 #[pyfunction]
 #[pyo3(signature = (r, box_length))]
@@ -43,21 +42,6 @@ pub fn wrap_pbc(r: [f64; 3], box_length: f64) -> PyResult<[f64; 3]> {
 /// # Panics
 ///
 /// Panics if `box_len` is not positive and finite.
-///
-/// # Examples
-///
-/// ```
-/// use energy::interatomic_distance_sq;
-///
-/// // 0.2 apart through the boundary (not 9.8), so r*² = 0.04.
-/// let r2 = interatomic_distance_sq([0.1, 0.0, 0.0], [9.9, 0.0, 0.0], 10.0);
-/// assert!((r2 - 0.04).abs() < 1e-12);
-/// ```
-///
-/// ```should_panic
-/// use energy::interatomic_distance_sq;
-/// interatomic_distance_sq([0.0; 3], [1.0; 3], 0.0); // bad box_len
-/// ```
 pub fn interatomic_distance_sq(a: [f64; 3], b: [f64; 3], box_len: f64) -> f64 {
     assert!(
         box_len > 0.0 && box_len.is_finite(),

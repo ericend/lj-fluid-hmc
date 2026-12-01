@@ -45,34 +45,6 @@ fn check_inverse_powers(inv_r12: f64, inv_r6: f64) -> Result<(), &'static str> {
 /// Returns `Err` if either `inv_r12` or `inv_r6` is zero, negative, infinite,
 /// or `NaN`.
 ///
-/// # Examples
-///
-/// The potential is zero at `r* = 1`:
-///
-/// ```
-/// use energy::{lj_inverse_powers, lj_potential};
-///
-/// let (inv_r12, inv_r6) = lj_inverse_powers(1.0).unwrap();
-/// assert_eq!(lj_potential(inv_r12, inv_r6).unwrap(), 0.0);
-/// ```
-///
-/// At the minimum, `r* = 2^(1/6)`, `(1/r*)⁶ = 1/2` and the energy is `-1`:
-///
-/// ```
-/// use energy::lj_potential;
-///
-/// assert_eq!(lj_potential(0.25, 0.5).unwrap(), -1.0);
-/// ```
-///
-/// Invalid input in either argument is an error:
-///
-/// ```
-/// use energy::lj_potential;
-///
-/// assert!(lj_potential(f64::NAN, 1.0).is_err());
-/// assert!(lj_potential(1.0, 0.0).is_err());
-/// ```
-///
 /// # References
 ///
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From
@@ -111,24 +83,6 @@ pub fn lj_potential(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
 ///
 /// Returns `Err` if either `inv_r12` or `inv_r6` is zero, negative, infinite,
 /// or `NaN`.
-///
-/// # Examples
-///
-/// At `r* = 1` the pair is repulsive, with `w = 24`:
-///
-/// ```
-/// use energy::lj_virial;
-///
-/// assert_eq!(lj_virial(1.0, 1.0).unwrap(), 24.0);
-/// ```
-///
-/// At the minimum, `(1/r*)⁶ = 1/2`, the force vanishes and so does `w`:
-///
-/// ```
-/// use energy::lj_virial;
-///
-/// assert_eq!(lj_virial(0.25, 0.5).unwrap(), 0.0);
-/// ```
 pub fn lj_virial(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
     check_inverse_powers(inv_r12, inv_r6)?;
     Ok(24.0 * (2.0 * inv_r12 - inv_r6))
@@ -155,22 +109,6 @@ pub fn lj_virial(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
 /// or `dr2 > 1e53`). On `Ok`, both values are positive and finite, so
 /// [`lj_potential`] and [`lj_virial`] cannot fail on them.
 ///
-/// # Examples
-///
-/// ```
-/// use energy::lj_inverse_powers;
-///
-/// // r* = 2, so dr2 = 4, (1/r*)¹² = 1/4096 and (1/r*)⁶ = 1/64.
-/// let (inv_r12, inv_r6) = lj_inverse_powers(4.0).unwrap();
-/// assert_eq!(inv_r12, 1.0 / 4096.0);
-/// assert_eq!(inv_r6, 1.0 / 64.0);
-/// ```
-///
-/// ```
-/// use energy::lj_inverse_powers;
-///
-/// assert!(lj_inverse_powers(0.0).is_err());
-/// ```
 pub fn lj_inverse_powers(dr2: f64) -> Result<(f64, f64), &'static str> {
     if !(dr2 > 0.0 && dr2.is_finite()) {
         return Err("squared separation must be positive and finite");

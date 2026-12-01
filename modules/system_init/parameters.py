@@ -48,7 +48,7 @@ SUPPORTED_LATTICES: Final[tuple[str, ...]] = ("FCC",)
 
 # Bump when the meaning or set of stored parameters changes incompatibly.
 # Not the same as the schema version of the output file itself.
-PARAMETERS_SCHEMA_VERSION: Final[int] = 1
+PARAMETERS_SCHEMA_VERSION: Final[int] = 2
 
 # Physical constants the results depend on; recorded by `metadata()` so a later
 # change to them is detected when a stored run is reloaded.
@@ -65,12 +65,15 @@ UNITS: Final[dict[str, str]] = {
     "molar_mass": "kg/mol",
     "dt": "s",
     "r_cut": "m",
+    "max_disp": "m",
+    "tune_mc": "-",
     "n_particles": "-",
     "lattice": "-",
     "jiggle": "cell edge",
     "verlet_steps": "-",
     "n_iter": "-",
     "n_eq": "-",
+    "n_sample": "-",
     "seed": "-",
     # derived
     "mass_SI": "kg",
@@ -87,6 +90,7 @@ UNITS: Final[dict[str, str]] = {
     "volume_red": "sigma^3",
     "dt_red": "tau",
     "r_cut_red": "sigma",
+    "max_disp_red": "sigma",
     "trajectory_length_red": "tau",
     "total_trajectory_time_red": "tau",
 }
@@ -148,6 +152,13 @@ class SIInput:
         Velocity Verlet time step, in s (about 0.004 tau for argon).
     r_cut : float, default: 8.5e-10
         Force and energy cutoff radius, in m (2.5 sigma for argon).
+    max_disp : float, default: 5.1e-11
+        Initial maximum Monte Carlo trial displacement per coordinate, in m
+        (0.15 sigma for argon).
+    tune_mc : bool, default: True
+        If True, automatically tune ``max_disp`` prior to the production MC
+        run to target an acceptance ratio in [0.30, 0.50], then reset to the
+        starting configuration before equilibration.
     n_particles : int, default: 256
         Total number of atoms. The lattice is cubic FCC, so it must be of the
         form 4 * n**3 for an integer n >= 1 (4, 32, 108, 256, 500, ...). The
@@ -162,9 +173,11 @@ class SIInput:
     verlet_steps : int, default: 20
         Velocity Verlet steps per HMC trajectory.
     n_iter : int, default: 10000
-        Total number of HMC iterations (trajectories).
+        Total number of simulation iterations (HMC trajectories or MC cycles).
     n_eq : int, default: 1000
         Initial iterations discarded as equilibration.
+    n_sample : int, default: 1
+        Interval (in production iterations) between observable samples.
     seed : int or None, default: None
         Non-negative seed for the random number generator. If None, a random
         seed is drawn once when `SimulationParameters` is built and recorded
@@ -178,12 +191,15 @@ class SIInput:
     molar_mass: float = 39.948e-3  # kg/mol
     dt: float = 8.6e-15  # s
     r_cut: float = 8.5e-10  # m
+    max_disp: float = 5.1e-11  # m (0.15 sigma for argon)
+    tune_mc: bool = True
     n_particles: int = 256
     lattice: str = "FCC"
     jiggle: float = 0.0
     verlet_steps: int = 20
     n_iter: int = 10_000
     n_eq: int = 1_000
+    n_sample: int = 1
     seed: int | None = None
 
     def __post_init__(self) -> None:
@@ -195,13 +211,20 @@ class SIInput:
             self.molar_mass,
             self.dt,
             self.r_cut,
+            self.max_disp,
         )
         if not all(math.isfinite(x) for x in (*positive, self.jiggle)):
             raise ValueError("All float parameters must be finite (no nan or inf).")
         if min(positive) <= 0:
-            raise ValueError("All physical parameters, dt, and r_cut must be positive.")
-        if min(self.n_particles, self.verlet_steps, self.n_iter) < 1:
-            raise ValueError("n_particles, verlet_steps, and n_iter must be >= 1.")
+            raise ValueError(
+                "All physical parameters, dt, r_cut, and max_disp must be positive."
+            )
+        if not isinstance(self.tune_mc, bool):
+            raise TypeError(f"tune_mc must be a bool, got {self.tune_mc!r}.")
+        if min(self.n_particles, self.verlet_steps, self.n_iter, self.n_sample) < 1:
+            raise ValueError(
+                "n_particles, verlet_steps, n_iter, and n_sample must be >= 1."
+            )
         n_lo = _fcc_cells_floor(self.n_particles)
         if 4 * n_lo**3 != self.n_particles:
             nearest = [4 * n**3 for n in (n_lo, n_lo + 1) if n >= 1]
@@ -211,6 +234,11 @@ class SIInput:
             )
         if not 0 <= self.n_eq < self.n_iter:
             raise ValueError("n_eq must satisfy 0 <= n_eq < n_iter.")
+        if self.n_sample > (self.n_iter - self.n_eq):
+            raise ValueError(
+                f"n_sample={self.n_sample} cannot exceed production iterations "
+                f"(n_iter - n_eq = {self.n_iter - self.n_eq})."
+            )
         if self.jiggle < 0 or self.jiggle >= 1 / (2 * np.sqrt(2)):
             raise ValueError(
                 f"jiggle must be in [0, {1 / (2 * np.sqrt(2)):.4f}) "
@@ -251,6 +279,7 @@ class SimulationParameters:
         "_inputs",
         "_l_box_red",
         "_mass_SI",
+        "_max_disp_red",
         "_n_cells",
         "_n_particles",
         "_r_cut_red",
@@ -277,6 +306,7 @@ class SimulationParameters:
         self._l_box_red = (self._n_particles / self._density_red) ** (1 / 3)
         self._dt_red = self.convert_time_to_red(inputs.dt)
         self._r_cut_red = self.convert_length_to_red(inputs.r_cut)
+        self._max_disp_red = self.convert_length_to_red(inputs.max_disp)
 
         # Resolve the seed once so every run is reproducible. 63 bits keeps it
         # storable as a signed 64-bit integer (e.g. an HDF5 attribute).
@@ -286,6 +316,11 @@ class SimulationParameters:
             raise ValueError(
                 f"r_cut={self._r_cut_red:.3f} sigma must be < L_box/2="
                 f"{self._l_box_red / 2:.3f} sigma; increase n_particles or reduce r_cut."
+            )
+        if self._max_disp_red > self._l_box_red / 2:
+            raise ValueError(
+                f"max_disp={self._max_disp_red:.3f} sigma must be <= L_box/2="
+                f"{self._l_box_red / 2:.3f} sigma."
             )
         object.__setattr__(self, "_frozen", True)
 
@@ -439,6 +474,7 @@ Time Unit (Tau)     : {self.tau_SI:>12.4e}  [s]
 Velocity Unit       : {self.velocity_unit_SI:>12.4e}  [m/s]
 Time Step           : {self.dt_SI:>12.4e}  [s]
 Cutoff              : {self.r_cut_SI:>12.4e}  [m]
+MC Max Disp.        : {self.max_disp_SI:>12.4e}  [m]
 Box Length          : {self.l_box_SI:>12.4e}  [m]
 Trajectory Length   : {self.trajectory_length_SI:>12.4e}  [s]
 Total Traj. Time    : {self.total_trajectory_time_SI:>12.4e}  [s]
@@ -450,6 +486,7 @@ Density (rho*)      : {self.density_red:>12.4f}  [-]
 Box Length (L*)     : {self.l_box_red:>12.4f}  [-]
 Time Step (dt*)     : {self.dt_red:>12.4f}  [-]
 Cutoff (r_cut*)     : {self.r_cut_red:>12.4f}  [-]
+MC Max Disp. (dr*)  : {self.max_disp_red:>12.4f}  [-]
 Box Volume (V*)     : {self.volume_red:>12.4f}  [-]
 Traj. Length (tau)  : {self.trajectory_length_red:>12.4f}  [-]
 Total Time (tau)    : {self.total_trajectory_time_red:>12.2f}  [-]
@@ -461,8 +498,10 @@ Lattice Jiggle      : {self.jiggle:>12.4f}
 Total Particles     : {self.n_particles:>12}
 Unit Cells (1D)     : {self.n_cells:>12}  (derived: N = 4n^3)
 Verlet Steps/Traj   : {self.verlet_steps:>12}
+Tune MC Step Size   : {self.tune_mc!s:>12}
 Total Iterations    : {self.n_iter:>12}
 Eq. Iterations      : {self.n_eq:>12}
+Sample Interval     : {self.n_sample:>12}
 RNG Seed            : {self.seed!s:>12}
 Fingerprint         : {self.fingerprint[:12]:>12}
 ====================================================================
@@ -503,6 +542,7 @@ Fingerprint         : {self.fingerprint[:12]:>12}
             "l_box_red": self.l_box_red,
             "dt_red": self.dt_red,
             "r_cut_red": self.r_cut_red,
+            "max_disp_red": self.max_disp_red,
             "volume_red": self.volume_red,
             "volume_SI": self.volume_SI,
             "trajectory_length_red": self.trajectory_length_red,
@@ -544,6 +584,10 @@ Fingerprint         : {self.fingerprint[:12]:>12}
         return self._inputs.r_cut
 
     @property
+    def max_disp_SI(self) -> float:
+        return self._inputs.max_disp
+
+    @property
     def mass_SI(self) -> float:
         return self._mass_SI
 
@@ -582,6 +626,10 @@ Fingerprint         : {self.fingerprint[:12]:>12}
     def r_cut_red(self) -> float:
         return self._r_cut_red
 
+    @property
+    def max_disp_red(self) -> float:
+        return self._max_disp_red
+
     # ==========================================
     # 3. COUNTS AND NUMERICAL SETTINGS
     # ==========================================
@@ -607,12 +655,20 @@ Fingerprint         : {self.fingerprint[:12]:>12}
         return self._inputs.verlet_steps
 
     @property
+    def tune_mc(self) -> bool:
+        return self._inputs.tune_mc
+
+    @property
     def n_iter(self) -> int:
         return self._inputs.n_iter
 
     @property
     def n_eq(self) -> int:
         return self._inputs.n_eq
+
+    @property
+    def n_sample(self) -> int:
+        return self._inputs.n_sample
 
     @property
     def seed(self) -> int:

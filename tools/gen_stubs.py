@@ -14,6 +14,79 @@ OUTPUT_PATH = ROOT / "lj_hmc" / "_core.pyi"
 
 FALLBACK_SIGNATURE = "(*args: Any, **kwargs: Any) -> Any"
 
+# Optional field type hints for PyO3 #[pyclass(get_all)] structs, since PyO3
+# descriptors do not expose Rust field types at runtime via __annotations__.
+CLASS_FIELD_TYPES: dict[str, dict[str, str]] = {
+    "SimulationResult": {
+        "positions": "list[list[float]]",
+        "potential_energies": "list[float]",
+        "virials": "list[float]",
+        "acceptance_ratio": "float",
+        "step_size": "float",
+    },
+}
+
+
+def _format_docstring(doc: str | None, indent: str = "    ") -> list[str]:
+    if not doc:
+        return []
+    out = [f'{indent}"""']
+    for doc_line in doc.splitlines():
+        out.append(f"{indent}{doc_line}" if doc_line else "")
+    out.append(f'{indent}"""')
+    return out
+
+
+def _emit_class(name: str, cls: type) -> list[str]:
+    lines: list[str] = [f"class {name}:"]
+    lines.extend(_format_docstring(inspect.getdoc(cls)))
+
+    field_types = CLASS_FIELD_TYPES.get(name, {})
+    annotations = getattr(cls, "__annotations__", {})
+    body: list[str] = []
+
+    for attr_name, attr_val in inspect.getmembers(cls):
+        if attr_name.startswith("_"):
+            continue
+
+        # 1. PyO3 #[pyclass(eq, eq_int)] enum variants (instances of `cls`)
+        if isinstance(attr_val, cls):
+            body.append(f"    {attr_name}: {name}")
+
+        # 2. PyO3 #[pyclass(get_all)] / #[getter] descriptors
+        elif inspect.isdatadescriptor(attr_val):
+            hint = field_types.get(attr_name) or annotations.get(attr_name, "Any")
+            body.append(f"    {attr_name}: {hint}")
+
+        # 3. Methods exposed via #[pymethods]
+        elif inspect.isroutine(attr_val):
+            try:
+                sig = str(inspect.signature(attr_val))
+            except (ValueError, TypeError):
+                sig = "(self, *args: Any, **kwargs: Any) -> Any"
+            body.append(f"    def {attr_name}{sig}:")
+            body.extend(_format_docstring(inspect.getdoc(attr_val), indent="        "))
+            body.append("        ...")
+
+    if not body:
+        body.append("    ...")
+
+    lines.extend(body)
+    lines.append("")
+    return lines
+
+
+def _emit_function(name: str, fn: object) -> list[str]:
+    try:
+        signature = str(inspect.signature(fn))  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        signature = FALLBACK_SIGNATURE
+
+    lines = [f"def {name}{signature}:"]
+    lines.extend(_format_docstring(inspect.getdoc(fn)))
+    lines.append("    ...\n")
+    return lines
+
 
 def generate_stubs() -> None:
     try:
@@ -35,23 +108,20 @@ def generate_stubs() -> None:
         "",
     ]
 
-    for name, obj in inspect.getmembers(object=engine):
-        if name.startswith("_"):
-            continue
-        if inspect.isroutine(obj):
-            try:
-                signature = str(inspect.signature(obj))
-            except (ValueError, TypeError):
-                signature = FALLBACK_SIGNATURE
+    members = [
+        (name, obj)
+        for name, obj in inspect.getmembers(object=engine)
+        if not name.startswith("_")
+    ]
 
-            doc = inspect.getdoc(obj)
-            lines.append(f"def {name}{signature}:")
-            if doc:
-                lines.append('    """')
-                for doc_line in doc.splitlines():
-                    lines.append(f"    {doc_line}" if doc_line else "")
-                lines.append('    """')
-            lines.append("    ...\n")
+    # Emit classes before functions so function signatures can reference them cleanly
+    for name, obj in members:
+        if inspect.isclass(obj):
+            lines.extend(_emit_class(name, obj))
+
+    for name, obj in members:
+        if inspect.isroutine(obj):
+            lines.extend(_emit_function(name, obj))
 
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_PATH.write_text(

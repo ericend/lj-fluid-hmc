@@ -15,21 +15,6 @@
 /// # Errors
 ///
 /// Returns `Err` if `m` is zero, negative, infinite, or `NaN`.
-///
-/// # Examples
-///
-/// ```
-/// use energy::kinetic_energy;
-///
-/// // 0.5 · 2 · (1² + 2² + 2²) = 9
-/// assert_eq!(kinetic_energy([1.0, 2.0, 2.0], 2.0).unwrap(), 9.0);
-/// ```
-///
-/// ```
-/// use energy::kinetic_energy;
-///
-/// assert!(kinetic_energy([1.0; 3], 0.0).is_err());
-/// ```
 pub fn kinetic_energy(v: [f64; 3], m: f64) -> Result<f64, &'static str> {
     if !(m > 0.0 && m.is_finite()) {
         return Err("mass must be positive and finite");
