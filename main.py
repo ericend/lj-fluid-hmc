@@ -3,7 +3,6 @@ from datetime import datetime
 from pathlib import Path
 
 from analysis.plotting import plot_positions_3d
-from lj_hmc._core import run_simulation
 from modules.hdf5_io import save_run
 from modules.system_init import lattice
 from modules.system_init.parameters import SIInput, SimulationParameters
@@ -40,8 +39,6 @@ def main() -> None:
         start_positions, parameters.l_box_red, axis_label=r"$\sigma$", view="010"
     )
     fig.savefig(PLOTS_DIR / "Starting_pos.png")
-
-    sim = run_simulation()
 
 
 if __name__ == "__main__":
