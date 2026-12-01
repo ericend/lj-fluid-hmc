@@ -41,6 +41,19 @@ pub struct SimulationResult {
     pub step_size: f64,
 }
 
+#[pymethods]
+impl SimulationResult {
+    fn __repr__(&self) -> String {
+        format!(
+            "SimulationResult(n_particles={}, samples={}, acceptance_ratio={:.4}, step_size={:.4})",
+            self.positions.len(),
+            self.potential_energies.len(),
+            self.acceptance_ratio,
+            self.step_size,
+        )
+    }
+}
+
 #[pyfunction]
 #[pyo3(signature = (
     method,

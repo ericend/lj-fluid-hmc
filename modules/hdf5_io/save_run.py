@@ -1,47 +1,48 @@
 # save_run.py
 """
-HDF5 storage of simulation runs.
+HDF5 storage for single- and multi-stage Lennard-Jones experiments.
 
-``parameters.py`` defines a run's parameters; this module stores and loads them. It
-keeps all file handling (creating the file, provenance, datasets, reloading) in
-one place so scripts don't repeat the same boilerplate.
+Each experiment lives in one HDF5 file containing sequential, write-once run
+subgroups (``runs/run_000``, ``runs/run_001``, ...).
+Every stage stores its own validated parameters, units, provenance,
+ initial/final coordinates, and observable time series so completed stages
+  are never mutated.
 
 File layout
 -----------
 ::
 
-    run.hdf5
-    ├── attrs: schema_version, summary
-    ├── inputs/      attrs: the `SIInput` fields (SI units, resolved seed)
-    ├── derived/     attrs: unit scales and reduced values
-    ├── metadata/    attrs: parameters schema version, fingerprint, constants
-    ├── units/       attrs: unit of every key in inputs/ and derived/
-
-Every value in inputs/, derived/ and metadata/ that has a unit is followed by
-an attribute ``<name>_units`` (e.g. ``temperature`` = 90, ``temperature_units``
-= "K"), so the unit shows next to the value in HDF5 viewers. Dimensionless
-values (counts, seed, lattice) have no such attribute.
-
-    ├── provenance/  attrs: timestamp, git commit, library versions, ...
-    └── <datasets>   e.g. positions/initial
-
-Examples
---------
->>> params = SimulationParameters(SIInput(seed=42))  # doctest: +SKIP
->>> create_run_file("run.hdf5", params,  # doctest: +SKIP
-...                 datasets={"positions/initial": positions}, timestamp=True)
->>> same = load_parameters("run.hdf5")  # doctest: +SKIP
+    experiment.hdf5
+    ├── attrs: schema_version, created_utc
+    └── runs/
+        ├── run_000/
+        │   ├── attrs: summary, parent_run
+        │   ├── inputs/          attrs: `SIInput` fields + `<name>_units`
+        │   ├── derived/         attrs: scales & reduced values + `<name>_units`
+        │   ├── metadata/        attrs: schema version, fingerprint, constants
+        │   ├── units/           attrs: unit string for every parameter key
+        │   ├── provenance/      attrs: timestamp, git commit, versions, argv
+        │   ├── positions/
+        │   │   ├── initial      (N, 3) float64  [units = "sigma"]
+        │   │   └── final        (N, 3) float64  [units = "sigma"]
+        │   ├── observables/
+        │   │   ├── potential_energy  (M,) float64  [units = "epsilon"]
+        │   │   └── virial            (M,) float64  [units = "epsilon"]
+        │   └── results/         attrs: method, acceptance_ratio, final_step_size
+        └── run_001/
+            └── ... (chained from run_000/positions/final)
 """
 
 from __future__ import annotations
 
+import math
 import platform
 import subprocess
 import sys
 from datetime import UTC, datetime
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import h5py
 import numpy as np
@@ -53,21 +54,25 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
-# Layout version of the HDF5 file itself (not the parameters schema, which
-# lives in `parameters.PARAMETERS_SCHEMA_VERSION`). Bump when the layout changes.
-# 2: added the ``<name>_units`` attributes next to each value.
-FILE_SCHEMA_VERSION = 2
+# Layout version of the HDF5 file itself (not `PARAMETERS_SCHEMA_VERSION`).
+# 2: added `<name>_units` attributes next to each value.
+# 3: hierarchical `runs/run_XXX` experiment layout with stage continuation.
+FILE_SCHEMA_VERSION = 3
 
-# Suffix of the attribute that holds the unit of a value attribute.
 _UNITS_SUFFIX = "_units"
-
-# Units of the physical constants stored in the ``metadata`` group.
 _METADATA_UNITS = {"K_B": "J/K", "N_A": "1/mol"}
-
-# Local-time format of the optional file name stamp, e.g. 20261201_143205.
 TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
 
 _REPO_DIR = Path(__file__).resolve().parent
+
+# Fields that must remain identical when continuing a trajectory into a new run.
+_CONTINUATION_INVARIANTS: tuple[tuple[str, str], ...] = (
+    ("n_particles", "n_particles"),
+    ("density_SI", "mass_density"),
+    ("sigma_SI", "sigma"),
+    ("epsilon_SI", "epsilon"),
+    ("molar_mass_SI", "molar_mass"),
+)
 
 
 def _git(*args: str) -> str | None:
@@ -88,10 +93,7 @@ def _git(*args: str) -> str | None:
 def _write_with_units(
     group: h5py.Group, values: Mapping[str, object], units: Mapping[str, str]
 ) -> None:
-    """Write ``values`` as attributes, each followed by ``<key>_units``.
-
-    Dimensionless values (unit ``"-"`` or unknown) get no units attribute.
-    """
+    """Write ``values`` as attributes, each followed by ``<key>_units``."""
     group.attrs.update(values)
     for key in values:
         unit = units.get(key, "-")
@@ -104,19 +106,30 @@ def _read_values(attrs: Mapping[str, object]) -> dict[str, object]:
     return {k: v for k, v in attrs.items() if not k.endswith(_UNITS_SUFFIX)}
 
 
+def _format_run_id(index: int) -> str:
+    return f"run_{index:03d}"
+
+
+def _resolve_run_group(f: h5py.File, run_id: str | None) -> h5py.Group:
+    """Return the requested ``runs/<run_id>`` group (defaults to the latest run)."""
+    if "runs" not in f:
+        if run_id is None and "inputs" in f:
+            return f
+        raise KeyError("File does not contain a 'runs' group.")
+
+    runs_grp = f["runs"]
+    existing = sorted(runs_grp.keys())
+    if not existing:
+        raise ValueError("No runs found inside 'runs/'.")
+
+    target = existing[-1] if run_id is None else run_id
+    if target not in runs_grp:
+        raise KeyError(f"Run {target!r} not found (available: {existing}).")
+    return runs_grp[target]
+
+
 def write_parameters(group: h5py.Group, params: SimulationParameters) -> None:
-    """
-    Write a run's parameters into ``group`` (a file or any subgroup).
-
-    Creates the ``inputs``, ``derived``, ``metadata`` and ``units`` subgroups
-    (values with a unit get a ``<name>_units`` attribute next to them) and
-    stores the human-readable summary as the ``summary`` attribute.
-
-    Raises
-    ------
-    ValueError
-        If ``group`` already holds parameters.
-    """
+    """Write a run's parameters into ``group`` (a file or any subgroup)."""
     if "inputs" in group:
         raise ValueError(f"{group.name!r} already contains run parameters.")
     inputs, derived = params.to_dict()
@@ -130,17 +143,12 @@ def write_parameters(group: h5py.Group, params: SimulationParameters) -> None:
 
 
 def write_provenance(group: h5py.Group, started: datetime | None = None) -> None:
-    """
-    Record where and when a run was made, in a ``provenance`` subgroup.
-
-    ``started`` is the start time (a timezone-aware datetime); it defaults to
-    now. Stores it as a UTC ISO string, git commit and whether the working tree had
-    uncommitted changes (``"unknown"`` outside a git repository), the Python,
-    numpy and h5py versions, the platform and the command line.
-    """
+    """Record where and when a stage was executed, in a ``provenance`` subgroup."""
     started = started or datetime.now(UTC)
     commit = _git("rev-parse", "HEAD")
-    porcelain = _git("status", "--porcelain")
+    porcelain = _git(
+        "status", "--porcelain"
+    )  # porcelain outputs an easy to parse version of status
     if commit is None or porcelain is None:
         dirty = "unknown"
     else:
@@ -165,12 +173,7 @@ def write_dataset(
     data: npt.ArrayLike,
     **attrs: object,
 ) -> h5py.Dataset:
-    """
-    Create dataset ``name`` in ``group`` with ``data`` and optional attributes.
-
-    Example: ``write_dataset(f, "positions/initial", pos, units="sigma")``.
-    Raises ``ValueError`` if the name already exists.
-    """
+    """Create dataset ``name`` in ``group`` with ``data`` and optional attributes."""
     if name in group:
         raise ValueError(f"{name!r} already exists in {group.name!r}.")
     dataset = group.create_dataset(name, data=data)
@@ -179,82 +182,204 @@ def write_dataset(
     return dataset
 
 
-def create_run_file(
+def _init_stage_group(
+    runs_grp: h5py.Group,
+    run_id: str,
+    params: SimulationParameters,
+    initial_positions: npt.ArrayLike,
+    *,
+    parent_run: str,
+    started: datetime,
+) -> None:
+    stage = runs_grp.create_group(run_id)
+    stage.attrs["parent_run"] = parent_run
+    write_parameters(stage, params)
+    write_provenance(stage, started=started)
+    write_dataset(
+        stage,
+        "positions/initial",
+        np.asarray(initial_positions, dtype=np.float64),
+        units="sigma",
+    )
+
+
+def create_experiment(
     path: str | Path,
     params: SimulationParameters,
-    datasets: Mapping[str, npt.ArrayLike] | None = None,
+    initial_positions: npt.ArrayLike,
     *,
     timestamp: bool = False,
-) -> Path:
+) -> tuple[Path, str]:
     """
-    Create a new run file holding parameters, provenance and datasets.
+    Create a new HDF5 experiment file and initialize ``run_000``.
 
-    Parameters
-    ----------
-    path : str or Path
-        File to create. An existing file is never overwritten.
-    params : SimulationParameters
-        The run to document.
-    datasets : mapping, optional
-        Dataset name -> array to store, for example
-        ``{"positions/initial": positions}``.
-    timestamp : bool, default: False
-        If True, insert the local creation time before the file extension,
-        e.g. ``run.hdf5`` -> ``run_20261201_143205.hdf5`` (format:
-        `TIMESTAMP_FORMAT`). The same moment is stored in the file's
-        provenance as a UTC ISO string.
-
-    Returns
-    -------
-    Path
-        The path of the created file, including the timestamp if one was added.
-
-    Raises
-    ------
-    FileExistsError
-        If ``path`` already exists.
+    Returns ``(resolved_path, "run_000")``.
     """
     now = datetime.now().astimezone()
     path = Path(path)
     if timestamp:
         stamp = now.strftime(TIMESTAMP_FORMAT)
         path = path.with_name(f"{path.stem}_{stamp}{path.suffix}")
-    # Mode "x" refuses to overwrite; h5py reports it as a generic OSError.
     if path.exists():
         raise FileExistsError(f"{path} already exists; refusing to overwrite.")
+
+    run_id = _format_run_id(0)
     with h5py.File(path, "x") as f:
         f.attrs["schema_version"] = FILE_SCHEMA_VERSION
-        write_parameters(f, params)
-        write_provenance(f, started=now)
-        for name, data in (datasets or {}).items():
-            write_dataset(f, name, data)
-    return path
+        f.attrs["created_utc"] = now.astimezone(UTC).isoformat()
+        runs_grp = f.create_group("runs")
+        _init_stage_group(
+            runs_grp,
+            run_id,
+            params,
+            initial_positions,
+            parent_run="",
+            started=now,
+        )
+    return path, run_id
 
 
-def append_datasets(path: str | Path, datasets: Mapping[str, npt.ArrayLike]) -> None:
-    """Add datasets to an existing run file. Existing datasets are never replaced."""
-    with h5py.File(path, "r+") as f:
-        for name, data in datasets.items():
-            write_dataset(f, name, data)
-
-
-def load_parameters(path: str | Path) -> SimulationParameters:
+def prepare_continuation(
+    path: str | Path,
+    params: SimulationParameters,
+    *,
+    parent_run: str | None = None,
+) -> tuple[str, npt.NDArray[np.float64]]:
     """
-    Rebuild the `SimulationParameters` stored in a run file and verify them.
+    Create the next ``run_XXX`` stage chained from an earlier stage's final positions.
 
-    The stored derived values and metadata are checked against this code
-    version, so a change to unit conversions or constants raises ``ValueError``
-    instead of silently giving different numbers.
+    Validates that the parent stage has completed (``positions/final`` exists),
+    that box size and substance properties match, and that ``params.jiggle == 0.0``.
+
+    Returns ``(new_run_id, initial_positions)``.
+    """
+    if params.jiggle != 0.0:
+        raise ValueError(
+            f"Continued runs must set jiggle=0.0 (got {params.jiggle}); "
+            "positions come from the parent run, not a fresh lattice."
+        )
+
+    now = datetime.now().astimezone()
+    with h5py.File(path, "r+") as f:
+        runs_grp = f["runs"]
+        existing = sorted(runs_grp.keys())
+        if not existing:
+            raise ValueError("Cannot continue an experiment with no existing runs.")
+
+        source_id = existing[-1] if parent_run is None else parent_run
+        if source_id not in runs_grp:
+            raise KeyError(f"Parent run {source_id!r} does not exist.")
+
+        source_grp = runs_grp[source_id]
+        if "positions/final" not in source_grp:
+            raise RuntimeError(
+                f"Parent run {source_id!r} has no 'positions/final'; "
+                "save its results before starting a continuation."
+            )
+
+        parent_params = SimulationParameters.from_dict(
+            _read_values(source_grp["inputs"].attrs),
+            _read_values(source_grp["derived"].attrs),
+            _read_values(source_grp["metadata"].attrs),
+        )
+
+        for prop, label in _CONTINUATION_INVARIANTS:
+            old_val = getattr(parent_params, prop)
+            new_val = getattr(params, prop)
+            if not math.isclose(old_val, new_val, rel_tol=1e-12):
+                raise ValueError(
+                    f"Continuation mismatch on {label!r}: parent {source_id} had "
+                    f"{old_val!r}, new run has {new_val!r}."
+                )
+
+        positions = np.array(source_grp["positions/final"][()], dtype=np.float64)
+        next_index = max(int(name.split("_")[1]) for name in existing) + 1
+        new_run_id = _format_run_id(next_index)
+
+        _init_stage_group(
+            runs_grp,
+            new_run_id,
+            params,
+            positions,
+            parent_run=source_id,
+            started=now,
+        )
+
+    return new_run_id, positions
+
+
+def save_stage_results(
+    path: str | Path,
+    run_id: str,
+    method: object,
+    results: Any,
+) -> None:
+    """
+    Write final positions, observable trajectories, and summary metrics to ``run_id``.
+
+    Refuses to overwrite if ``positions/final`` or ``results`` already exists.
+    """
+    method_name = getattr(method, "name", str(method))
+    step_unit = "sigma" if method_name.lower() == "mc" else "tau"
+
+    with h5py.File(path, "r+") as f:
+        stage = _resolve_run_group(f, run_id)
+        if "results" in stage or "positions/final" in stage:
+            raise ValueError(f"Results have already been saved for {run_id!r}.")
+
+        write_dataset(
+            stage,
+            "positions/final",
+            np.asarray(results.positions, dtype=np.float64),
+            units="sigma",
+        )
+        write_dataset(
+            stage,
+            "observables/potential_energy",
+            np.asarray(results.potential_energies, dtype=np.float64),
+            units="epsilon",
+        )
+        write_dataset(
+            stage,
+            "observables/virial",
+            np.asarray(results.virials, dtype=np.float64),
+            units="epsilon",
+        )
+
+        res_grp = stage.create_group("results")
+        res_grp.attrs["method"] = method_name
+        res_grp.attrs["acceptance_ratio"] = float(results.acceptance_ratio)
+        res_grp.attrs["final_step_size"] = float(results.step_size)
+        res_grp.attrs[f"final_step_size{_UNITS_SUFFIX}"] = step_unit
+
+
+def list_runs(path: str | Path) -> list[str]:
+    """Return the sorted list of stage IDs (e.g. ``['run_000', 'run_001']``)."""
+    with h5py.File(path, "r") as f:
+        if "runs" not in f:
+            return []
+        return sorted(f["runs"].keys())
+
+
+def load_parameters(
+    path: str | Path, run_id: str | None = None
+) -> SimulationParameters:
+    """
+    Rebuild and verify `SimulationParameters` for ``run_id`` (defaults to latest run).
     """
     with h5py.File(path, "r") as f:
+        stage = _resolve_run_group(f, run_id)
         return SimulationParameters.from_dict(
-            _read_values(f["inputs"].attrs),
-            _read_values(f["derived"].attrs),
-            _read_values(f["metadata"].attrs),
+            _read_values(stage["inputs"].attrs),
+            _read_values(stage["derived"].attrs),
+            _read_values(stage["metadata"].attrs),
         )
 
 
-def read_dataset(path: str | Path, name: str) -> npt.NDArray[np.float64]:
-    """Read dataset ``name`` from a run file into memory."""
+def read_dataset(
+    path: str | Path, name: str, run_id: str | None = None
+) -> npt.NDArray[np.float64]:
+    """Read dataset ``name`` from ``run_id`` (defaults to latest run) into memory."""
     with h5py.File(path, "r") as f:
-        return f[name][()]
+        stage = _resolve_run_group(f, run_id)
+        return stage[name][()]

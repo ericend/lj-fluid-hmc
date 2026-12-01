@@ -2,6 +2,8 @@
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
+
 from analysis.plotting import plot_positions_3d
 from lj_hmc._core import SimMethod, run_simulation
 from modules.hdf5_io import save_run
@@ -22,30 +24,59 @@ for folder in (DATA_DIR, PLOTS_DIR):
 
 
 def main() -> None:
-    # user input in SI units
-    parameters = SimulationParameters(SIInput(seed=42, jiggle=0.050))
-    start_positions = lattice.fcc(parameters)
+    print(f"Stamp: {STAMP}")
 
-    save_run.create_run_file(
-        DATA_DIR / "run.hdf5",
-        parameters,
-        datasets={"positions/initial": start_positions},
+    # ------------------------------------------------------------------
+    # Stage 1: Melt and equilibrate from FCC lattice at T = 90 K
+    # ------------------------------------------------------------------
+    params_90k = SimulationParameters(
+        SIInput(temperature=90.0, n_iter=5_000, n_eq=1_000, jiggle=0.050, seed=42)
+    )
+    params_90k.print_parameters()
+
+    start_positions = lattice.fcc(params_90k)
+    exp_path, run_0 = save_run.create_experiment(
+        DATA_DIR / "experiment.hdf5",
+        params_90k,
+        start_positions,
         timestamp=True,
     )
 
-    print(f"Stamp: {STAMP}")
-    parameters.print_parameters()
-
     fig, _ = plot_positions_3d(
-        start_positions, parameters.l_box_red, axis_label=r"$\sigma$", view="010"
+        start_positions, params_90k.l_box_red, axis_label=r"$\sigma$", view="010"
     )
     fig.savefig(PLOTS_DIR / "Starting_pos.png")
 
-    method = SimMethod.Mc
-    results = run_simulation(
-        method=method, positions=start_positions, params=parameters
+    res_90k = run_simulation(SimMethod.Mc, start_positions, params_90k)
+    save_run.save_stage_results(exp_path, run_0, SimMethod.Mc, res_90k)
+    print(f"[{run_0}] {res_90k}")
+
+    # ------------------------------------------------------------------
+    # Stage 2: Continue from run_000/positions/final at T = 120 K
+    # ------------------------------------------------------------------
+    params_120k = SimulationParameters(
+        SIInput(
+            temperature=120.0,
+            n_iter=10_000,
+            n_eq=1_000,
+            max_disp=params_90k.convert_length_to_SI(res_90k.step_size),
+            jiggle=0.0,
+            seed=43,
+        )
     )
-    print(results)
+    run_1, cont_positions = save_run.prepare_continuation(exp_path, params_120k)
+
+    res_120k = run_simulation(SimMethod.Mc, cont_positions, params_120k)
+    save_run.save_stage_results(exp_path, run_1, SimMethod.Mc, res_120k)
+    print(f"[{run_1}] {res_120k}")
+
+    # ------------------------------------------------------------------
+    # Inspect stored runs
+    # ------------------------------------------------------------------
+    for run_id in save_run.list_runs(exp_path):
+        p = save_run.load_parameters(exp_path, run_id)
+        u_red = save_run.read_dataset(exp_path, "observables/potential_energy", run_id)
+        print(f"{run_id}: T = {p.temperature_SI:.1f} K | <U*> = {np.mean(u_red):.2f}")
 
 
 if __name__ == "__main__":
