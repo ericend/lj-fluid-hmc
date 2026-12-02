@@ -59,7 +59,44 @@ pub fn mc_move<R: Rng + ?Sized>(
     }
 }
 
-/// Tunes `max_disp` on a scratch copy so the per-sweep acceptance rate lands in `[0.30, 0.50]`.
+/// Calibrates the maximum trial displacement (`max_disp`) on a scratch copy so
+/// the per-sweep Metropolis acceptance rate lands in `[0.30, 0.50]`.
+///
+/// Tuning runs on a throwaway clone of `initial_positions` before equilibration
+/// and production begin. Adjusting `max_disp` during an active Markov chain
+/// would break symmetric proposal probabilities and violate detailed balance;
+/// freezing the calibrated step size beforehand keeps the production chain
+/// strictly Markovian.
+///
+/// # Method
+///
+/// 1. Clamps `params.max_disp_red` to `[1e-4, 0.5 * l_box_red]` (the upper
+///    bound enforces the minimum image convention).
+/// 2. Runs up to `MAX_TUNE_SWEEPS` (`500`) sweeps of `N` single-particle
+///    [`mc_move`] attempts on `scratch`.
+/// 3. After 20 warm-up sweeps, exits early once the sweep acceptance rate lies
+///    in `[0.30, 0.50]`; otherwise scales `max_disp` by `1.05` (if `> 0.50`) or
+///    `0.95` (if `< 0.30`).
+///
+/// # Arguments
+///
+/// * `initial_positions` - Starting coordinates `[x, y, z]` in units of $\sigma$
+///   (left unmodified).
+/// * `params` - Reduced simulation parameters (`l_box_red`, `temperature_red`,
+///   `r_cut_red`, and initial `max_disp_red`).
+/// * `options` - Potential truncation/shift flags forwarded to [`mc_move`].
+/// * `progress` - If `true`, prints live tuning progress to `stderr`.
+/// * `rng` - Random number generator advanced during tuning.
+///
+/// # Errors
+///
+/// Propagates any `Err(&'static str)` from [`mc_move`] (e.g., empty positions
+/// or invalid `l_box_red` / `r_cut_red`).
+///
+/// # References
+///
+/// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation* (2nd ed.),
+///   Ch. 3, Sec. 3.3.1, pp. 43–46 & p. 55. Academic Press.
 fn tune_max_disp<R: Rng + ?Sized>(
     initial_positions: &[[f64; 3]],
     params: &ReducedParams,
@@ -147,11 +184,12 @@ pub fn run_mc(
     }
 
     let cutoff = Some(params.r_cut_red);
-    particle_potential_and_virial(positions, params.l_box_red, cutoff, options)?;
+    particle_potential_and_virial(positions, params.l_box_red, cutoff, options)?; // Validation step
 
     let mut rng = ChaCha8Rng::seed_from_u64(params.seed);
     let beta = 1.0 / params.temperature_red;
 
+    // tuning step
     let max_disp = if params.tune_mc {
         tune_max_disp(positions, params, options, progress, &mut rng)?
     } else {
@@ -240,6 +278,7 @@ pub fn run_mc(
         positions: positions.to_vec(),
         potential_energies,
         virials,
+        max_disp,
         acceptance_ratio,
         step_size: max_disp,
     })

@@ -90,7 +90,7 @@ def _emit_function(name: str, fn: object) -> list[str]:
 
 def generate_stubs() -> None:
     try:
-        from lj_hmc import _core as engine
+        from lj_sim import _core as engine
     except ImportError:
         print(
             "Error: Could not import 'lj_hmc._core'. Did you run 'maturin develop' first?",

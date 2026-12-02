@@ -1,3 +1,5 @@
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
 use std::f64::consts::PI;
 
 /// Computes the long-range tail correction to the **pressure** in reduced
@@ -37,12 +39,9 @@ pub fn tail_pressure(rho: f64, r_c: f64) -> f64 {
 ///
 /// Returns `Err` if `box_len` is not positive and finite, or if `temperature`
 /// is negative or not finite.
-pub fn pressure(
-    n: usize,
-    box_len: f64,
-    temperature: f64,
-    virial: f64,
-) -> Result<f64, &'static str> {
+/// # References
+/// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.4.1), p. 57. Academic Press.
+pub fn pressure(n: u64, box_len: f64, temperature: f64, virial: f64) -> Result<f64, &'static str> {
     if !(box_len > 0.0 && box_len.is_finite()) {
         return Err("box_len must be positive and finite");
     }
@@ -51,6 +50,30 @@ pub fn pressure(
     }
     let volume = box_len.powi(3);
     Ok((n as f64 * temperature + virial / 3.0) / volume)
+}
+
+/// Pressure in reduced units (`ε/σ³`) from the virial.
+///
+/// ```text
+/// P = (N T + W/3) / V,    V = box_len³
+/// ```
+///
+/// For an instantaneous pressure from kinetic energies, pass the kinetic
+/// temperature `T = 2K / (3N)`. Pass the virial from [`super::potential::energy_and_virial`],
+/// which already includes the tail term if it was requested.
+///
+/// # Errors
+///
+/// Returns `Err` if `box_len` is not positive and finite, or if `temperature`
+/// is negative or not finite.
+/// # References
+/// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.4.1), p. 57. Academic Press.
+#[pyfunction]
+#[pyo3(signature = (n, box_len, temperature, virial))]
+#[pyo3(name = "pressure")]
+pub fn py_pressure(n: u64, box_len: f64, temperature: f64, virial: f64) -> PyResult<f64> {
+    crate::observables::pressure::pressure(n, box_len, temperature, virial)
+        .map_err(PyValueError::new_err)
 }
 
 #[cfg(test)]

@@ -379,7 +379,45 @@ def load_parameters(
 def read_dataset(
     path: str | Path, name: str, run_id: str | None = None
 ) -> npt.NDArray[np.float64]:
-    """Read dataset ``name`` from ``run_id`` (defaults to latest run) into memory."""
+    """Read dataset ``name`` from ``runs/<run_id>`` (defaults to latest run) into memory.
+
+    Available datasets inside ``runs/<run_id>/`` (``FILE_SCHEMA_VERSION = 3``):
+    - ``"positions/initial"``: Initial coordinates, shape ``(N, 3)``, ``float64`` [units: ``"sigma"``]
+    - ``"positions/final"``: Final coordinates, shape ``(N, 3)``, ``float64`` [units: ``"sigma"``]
+    - ``"observables/potential_energy"``: Potential energy series, shape ``(M,)``, ``float64`` [units: ``"epsilon"``]
+    - ``"observables/virial"``: Virial series, shape ``(M,)``, ``float64`` [units: ``"epsilon"``]
+
+    Note:
+        Parameters, units, provenance, and summary metrics (``inputs/``, ``derived/``,
+        ``metadata/``, ``units/``, ``provenance/``, ``results/``) are stored as HDF5
+        group attributes rather than datasets; use :func:`load_parameters` or inspect
+        ``f[f"runs/{run_id}/results"].attrs`` to read them.
+
+    Args:
+        path: Path to the experiment HDF5 file.
+        run_id: Stage group name inside ``runs/`` (e.g. ``"run_000"``). If ``None``,
+            resolves to the latest sorted stage via :func:`_resolve_run_group`.
+        dataset: Relative dataset path within the run stage (e.g.
+            ``"observables/potential_energy"`` or ``"positions/final"``).
+
+    Returns:
+        NumPy ``float64`` array containing the dataset loaded into memory.
+
+    Raises:
+        KeyError: If ``run_id`` or ``dataset`` does not exist, or if ``dataset`` points to
+            an attribute-only group rather than a dataset.
+    """
     with h5py.File(path, "r") as f:
         stage = _resolve_run_group(f, run_id)
-        return stage[name][()]
+        if name not in stage or not isinstance(stage[name], h5py.Dataset):
+            available: list[str] = []
+            stage.visititems(
+                lambda k, obj: (
+                    available.append(k) if isinstance(obj, h5py.Dataset) else None
+                )
+            )
+            raise KeyError(
+                f"{name!r} is not a dataset in {stage.name!r} "
+                f"(available datasets: {available})."
+            )
+        return np.asarray(stage[name][()], dtype=np.float64)

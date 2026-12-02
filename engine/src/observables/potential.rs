@@ -79,7 +79,7 @@ pub struct Energetics {
 }
 
 impl Energetics {
-    /// Total potential energy, in units of `ε`.
+    /// Sums particle potential energy to get the systems total potential energy, in units of `ε`.
     pub fn potential_energy(&self) -> f64 {
         self.particle_energies.iter().sum()
     }

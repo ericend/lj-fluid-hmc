@@ -27,6 +27,7 @@ pub struct ReducedParams {
     pub seed: u64,
     pub max_disp_red: f64,
     pub tune_mc: bool,
+    pub n_particles: f64,
 }
 
 /// Unified output returned to Python for both MC and HMC runs.
@@ -37,7 +38,7 @@ pub struct SimulationResult {
     pub potential_energies: Vec<f64>,
     pub virials: Vec<f64>,
     pub acceptance_ratio: f64,
-    /// Tuned `max_disp_red` for MC, or trajectory step size `dt_red` for HMC.
+    pub max_disp: f64,
     pub step_size: f64,
 }
 

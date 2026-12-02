@@ -14,10 +14,32 @@ class SimulationResult:
     Unified output returned to Python for both MC and HMC runs.
     """
     acceptance_ratio: float
+    max_disp: Any
     positions: list[list[float]]
     potential_energies: list[float]
     step_size: float
     virials: list[float]
+
+def pressure(n, box_len, temperature, virial):
+    """
+    Pressure in reduced units (`ε/σ³`) from the virial.
+
+    ```text
+    P = (N T + W/3) / V,    V = box_len³
+    ```
+
+    For an instantaneous pressure from kinetic energies, pass the kinetic
+    temperature `T = 2K / (3N)`. Pass the virial from [`super::potential::energy_and_virial`],
+    which already includes the tail term if it was requested.
+
+    # Errors
+
+    Returns `Err` if `box_len` is not positive and finite, or if `temperature`
+    is negative or not finite.
+    # References
+    * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.4.1), p. 57. Academic Press.
+    """
+    ...
 
 def run_simulation(method, positions, params, shifted=False, tail_correction=True, progress=True):
     ...
