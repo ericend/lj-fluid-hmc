@@ -1,0 +1,152 @@
+# lj-fluid-hmc Architecture & Codebase Map
+```text
+                       Parts of this document was made using AI
+````
+
+- **Active Python Package:** `lj_sim` (compiled from `engine/Cargo.toml` via Maturin as `lj_sim._core`)
+- **HDF5 File Schema Version:** `3` (`FILE_SCHEMA_VERSION = 3` in `modules/experiments.py`)
+- **Parameters Schema Version:** `2` (`PARAMETERS_SCHEMA_VERSION = 2` in `modules/system_init/parameters.py`)
+
+
+### Legend
+
+- `[class]` / `[struct]` / `[enum]` — Data structures and object types
+- `[fn]` — Standalone function or method
+- `[script]` / `[pymodule]` — Entrypoint script or PyO3 FFI module boundary
+- `[stub]` — Placeholder signature awaiting implementation
+- `- [ ]` / `- [x]` / `- [~]` — Actionable implementation task (incomplete / complete / in progress)
+
+## 1. End-to-End Execution Flow
+
+```text
+SIInput ─▶ SimulationParameters ─▶ lattice.fcc() ─▶ experiments.create_experiment() [runs/run_000]
+                                                           │
+SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
+       ├─▶ experiments.save_stage_results() ─▶ prepare_continuation() ─▶ [runs/run_001]
+       └─▶ analyze.py ─▶ load_parameters() / read_dataset() ─▶ lj_sim.pressure() ─▶ plot_positions_3d()
+```
+
+1. **Configuration (`main.py`, `modules/system_init/parameters.py`):** `main()` constructs `SIInput` in SI units and wraps it in `SimulationParameters`, which validates constraints ($N = 4n^3$, `r_cut_red < l_box_red / 2`, `max_disp_red <= l_box_red / 2`), resolves a 63-bit integer `seed` if `None`, and precomputes all dimensionless `*_red` and `*_SI` properties.
+2. **Initialization (`modules/system_init/lattice.py`):** `lattice.fcc(params)` builds an $(N, 3)$ FCC coordinate array in reduced box units $[0, L^*)$ and applies optional uniform random `jiggle`.
+3. **Experiment Creation (`modules/experiments.py`):** `experiments.create_experiment()` creates a timestamped HDF5 file (`schema_version = 3`), initializes `runs/run_000`, and persists `inputs/`, `derived/`, `metadata/`, `units/`, `provenance/`, and `positions/initial`.
+4. **Rust Kernel Execution (`lj_sim.run_simulation` $\rightarrow$ `engine/src/simulations/`):** Calling `run_simulation(SimMethod.Mc, start_positions, params)` extracts `ReducedParams` via PyO3 and dispatches to `mc::run_mc` (whereas `SimMethod.Hmc` currently dispatches to the unimplemented `hmc::run_hmc` stub). `run_mc` validates the configuration via `particle_potential_and_virial`, seeds `ChaCha8Rng`, optionally calibrates `max_disp` on a scratch clone via `tune_max_disp`, runs `n_eq` discarded equilibration sweeps, and runs `n_iter - n_eq` production sweeps using $O(N)$ `particle_i_energy` trial evaluations (`mc_move`) while sampling $O(N^2)$ `particle_potential_and_virial` every `n_sample` sweeps.
+5. **HDF5 Persistence & Stage Chaining (`modules/experiments.py`):** `experiments.save_stage_results()` writes `positions/final`, `observables/potential_energy`, `observables/virial`, and `results` attributes (`method`, `acceptance_ratio`, `final_step_size`). For multi-stage runs, `run_continuation()` in `main.py` calls `experiments.prepare_continuation()`, which validates continuation invariants, seeds `run_001/positions/initial` from `run_000/positions/final`, executes `run_simulation()`, and saves Stage 2 results.
+6. **Post-Processing (`analyze.py`, `analysis/plotting.py`):** `analyze.py` reloads `SimulationParameters` via `experiments.load_parameters()`, reads `positions/*` and `observables/virial` via `experiments.read_dataset()`, plots 3D configurations with `plot_positions_3d()`, and computes instantaneous reduced and SI pressures on the fly using `lj_sim.pressure()` and `params.convert_pressure_to_SI()`.
+
+## 2. Current Codebase Hierarchy
+
+* **Root Entrypoints & Config**
+  * `main.py`
+    * `[fn] run_continuation` : Prepares a chained `run_XXX` stage from the prior run's `positions/final`, runs `run_simulation`, and persists results.
+    * `[fn] main` : Runs a two-stage NVT MC experiment (Stage 1: 500-particle FCC at 20 K; Stage 2: continuation at 90 K) and saves the initial 3D plot.
+  * `analyze.py`
+    * `[script] analyze.py` : Loads `run_000` and `run_001` from a hardcoded HDF5 path, plots initial/final 3D positions, and computes/plots instantaneous SI pressure vs. production sweeps.
+  * `pyproject.toml`
+    * Build & tool configuration: Configures `maturin` (`engine/Cargo.toml` $\rightarrow$ `lj_sim._core`), `pytest`, `pyright`, and `ruff`.
+
+* **`analysis/`**
+  * `plotting.py`
+    * `[fn] _draw_box` : Draws the 12 edges of the cubic periodic box onto a 3D Matplotlib `Axes3D`.
+    * `[fn] plot_positions_3d` : Wraps coordinates into `[0, box_length)` and plots particles in 3D with `publication.mplstyle` and optional crystallographic `view` presets.
+  * `publication.mplstyle` : Matplotlib style sheet applied locally inside `plot_positions_3d`.
+
+* **`engine/`**
+  * `Cargo.toml` : Rust crate manifest (`lj-kernel`) building `_core` (`cdylib`, `rlib`) with `pyo3`, `rand`, and `rand_chacha`.
+  * `src/`
+    * `lib.rs`
+      * `[pymodule] _core` : PyO3 FFI module boundary exposing `SimMethod`, `SimulationResult`, `run_simulation`, and `py_pressure` (as `pressure`) to Python.
+    * `test_helpers.rs`
+      * `[fn] approx` / `[fn] lj_ref` / `[fn] close` : Test-only (`#[cfg(test)]`) tolerance and reference Lennard-Jones helpers.
+    * `geometry/`
+      * `mod.rs` : Re-exports `pbc::*`.
+      * `pbc.rs`
+        * `[fn] wrap_pbc` : Wraps a 3D coordinate vector into `[0, box_length)` (`#[pyfunction]`, currently unregistered in `lib.rs`).
+        * `[fn] interatomic_distance_sq` : Computes minimum-image squared distance $r^{*2}$ in a periodic cubic box.
+    * `integrators/`
+      * `mod.rs` : Re-exports `leapfrog::*`.
+      * `leapfrog.rs`
+        * `[fn] velocity_backwards` : Computes `(r_curr - r_prev) / dt` (`#[pyfunction]`, currently unregistered in `lib.rs`; no Velocity Verlet/Leapfrog integrator implemented yet).
+    * `interactions/`
+      * `mod.rs` : Re-exports `lennard_jones::*`.
+      * `lennard_jones.rs`
+        * `[fn] check_inverse_powers` : Validates that `inv_r12` and `inv_r6` are positive and finite.
+        * `[fn] lj_potential` : Evaluates dimensionless pair potential $4(r^{*-12} - r^{*-6})$.
+        * `[fn] lj_virial` : Evaluates dimensionless pair virial $24(2r^{*-12} - r^{*-6})$.
+        * `[fn] lj_inverse_powers` : Computes `(r*^-12, r*^-6)` from squared separation $r^{*2}$ with overflow/underflow guards.
+    * `observables/`
+      * `mod.rs` : Re-exports `kinetic::*`, `potential::*`, and `pressure::*`.
+      * `kinetic.rs`
+        * `[fn] kinetic_energy` : Computes single-particle kinetic energy $\frac{1}{2}m|\mathbf{v}|^2$ (currently unused by simulations and not exposed via PyO3).
+      * `potential.rs`
+        * `[struct] CutoffOptions` : Cutoff handling flags (`shifted`, `tail_correction`) with presets (`TRUNCATED`, `SHIFTED`, `TAIL_CORRECTED`, `SHIFTED_TAIL_CORRECTED`).
+        * `[struct] Energetics` : Stores split `particle_energies` and total `virial`, with `[fn] potential_energy` summing particle energies.
+        * `[fn] tail_energy_per_particle` : Analytical isotropic tail correction to potential energy per particle beyond $r_c$.
+        * `[fn] particle_potential_and_virial` : $O(N^2)$ single-pass calculation of per-particle energies and total virial with optional shift and tail corrections.
+        * `[fn] particle_i_energy` : $O(N)$ interaction energy of particle `i` at a candidate position for MC trial moves.
+      * `pressure.rs`
+        * `[fn] tail_pressure` : Analytical isotropic tail correction to pressure beyond $r_c$.
+        * `[fn] pressure` / `[fn] py_pressure` : Computes reduced pressure $P^* = (N T^* + W^*/3)/V^*$ (exposed to Python as `pressure`).
+    * `simulations/`
+      * `mod.rs`
+        * `[enum] SimMethod` : Sampling algorithm enum (`Mc`, `Hmc`) exposed via PyO3.
+        * `[struct] ReducedParams` : `FromPyObject` adapter extracting reduced parameters from Python `SimulationParameters`.
+        * `[struct] SimulationResult` : PyO3 result struct (`positions`, `potential_energies`, `virials`, `acceptance_ratio`, `max_disp`, `step_size`) with `[fn] __repr__`.
+        * `[fn] run_simulation` : PyO3 simulation entrypoint dispatching `SimMethod::Mc` to `mc::run_mc` and `SimMethod::Hmc` to `hmc::run_hmc`.
+      * `mc.rs`
+        * `[fn] progress_bar` : Formats a fixed-width Unicode progress bar for `stderr`.
+        * `[fn] mc_move` : Performs one single-particle NVT Metropolis displacement attempt with PBC wrapping and overlap rejection.
+        * `[fn] tune_max_disp` : Calibrates `max_disp` on a scratch copy (up to 500 sweeps) to target an acceptance ratio in `[0.30, 0.50]`.
+        * `[fn] run_mc` : Executes NVT MC (input validation, optional tuning, equilibration sweeps, and production sweeps with `n_sample` logging).
+      * `hmc.rs`
+        * `[stub] run_hmc` : Unimplemented HMC runner returning `Err("HMC simulation is not yet implemented")`.
+
+* **`lj_hmc/`** *(legacy/stale artifact directory; active builds target `lj_sim/`)*
+  * `_core.pyi` : Type stub file still targeted by `tools/gen_stubs.py` (`OUTPUT_PATH`), holding docstrings introspected from `lj_sim._core`.
+
+* **`lj_sim/`** *(active Python package for the compiled Rust extension)*
+  * `__init__.py` : Re-exports `SimMethod`, `SimulationResult`, `pressure`, and `run_simulation` from `._core`.
+  * `_core.pyi` : Type stubs for `lj_sim._core` (out of sync with `tools/gen_stubs.py`; `max_disp` typed as `Any`, missing `pressure` docstring).
+
+* **`modules/`**
+  * `analytics/` : Empty directory (no Python modules implemented yet).
+  * `experiments.py`
+      * `[fn] _git` / `[fn] _write_with_units` / `[fn] _read_values` / `[fn] _format_run_id` / `[fn] _resolve_run_group` / `[fn] _init_stage_group` : Internal git metadata, unit-attribute, and HDF5 stage-group helpers.
+      * `[fn] write_parameters` / `[fn] write_provenance` / `[fn] write_dataset` : Writes parameter groups, runtime/git provenance, and datasets to an HDF5 group.
+      * `[fn] create_experiment` : Creates a new schema-v3 HDF5 file and initializes `runs/run_000`.
+      * `[fn] prepare_continuation` : Validates continuation invariants against a parent stage and initializes the next `runs/run_XXX` from `positions/final`.
+      * `[fn] save_stage_results` : Writes `positions/final`, `observables/potential_energy`, `observables/virial`, and `results` attributes.
+      * `[fn] list_runs` / `[fn] load_parameters` / `[fn] read_dataset` : Read utilities for enumerating stages, rebuilding/verifying `SimulationParameters`, and loading datasets.
+  * `system_init/`
+    * `__init__.py` : Empty package marker.
+    * `lattice.py`
+      * `[fn] fcc` : Generates an $(N, 3)$ FCC lattice in `[0, l_box_red)` with optional uniform random `jiggle`.
+    * `parameters.py`
+      * `[fn] _fcc_cells_floor` / `[fn] _to_python` / `[fn] _close` : Private FCC cell-count and HDF5 verification helpers.
+      * `[class] SIInput` : Frozen dataclass validating simulation inputs in SI units.
+      * `[class] SimulationParameters` : Immutable parameter container with derived `*_red`/`*_SI` properties, `rng(stream)`, `fingerprint`, `summary`/`print_parameters`, `to_dict`/`from_dict`/`metadata`, and `convert_*_to_red` / `convert_*_to_SI` unit converters.
+      * `[fn] celsius_to_kelvin` / `[fn] kelvin_to_celsius` : Temperature offset conversion helpers.
+
+* **`tools/`**
+  * `gen_stubs.py`
+    * `[fn] _format_docstring` / `[fn] _emit_class` / `[fn] _emit_function` / `[fn] generate_stubs` : Introspects `lj_sim._core` via `inspect` and writes `.pyi` stubs to `lj_hmc/_core.pyi`.
+
+## 3. Planned (Roadmap & To-Do)
+
+* **Analysis**
+  * Statistics
+  * Thermodynamics & Structure
+  * Plotting
+* **Kernel**
+  * Observables & Interactions
+  * Method
+    * NPT Monte Carlo
+    * HMC
+* **Front End & Tooling**
+  * Workflow & Orchestration
+    * modules/system_init/parameters.py
+      * [ ][fn]reduced_input: Just as SIInput but with reduced units
+        * [ ] Update section 1.1
+    * modules/hdf5_io/save_run.py
+      * [x] Rename to "experiments" and flatten module
+      * [x] Update docs
+  * Maintenance & Verification

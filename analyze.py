@@ -7,7 +7,7 @@ import numpy as np
 
 from analysis.plotting import plot_positions_3d
 from lj_sim import pressure
-from modules.hdf5_io import save_run
+from modules.experiments import experiments
 
 ROOT = Path(__file__).resolve().parent
 STAMP = datetime.now().strftime("%Y%m%d")
@@ -22,7 +22,7 @@ runs = ["run_000", "run_001"]
 
 for run in runs:
     print(f"\n=== {run} ===")
-    params = save_run.load_parameters(filepath, run)
+    params = experiments.load_parameters(filepath, run)
     params.print_parameters()
 
     # Print scalar attributes saved under runs/<run>/results
@@ -34,13 +34,13 @@ for run in runs:
 
     # 1. Plot both initial and final 3D configurations
     for stage in ("initial", "final"):
-        pos = save_run.read_dataset(filepath, name=f"positions/{stage}", run_id=run)
+        pos = experiments.read_dataset(filepath, name=f"positions/{stage}", run_id=run)
         fig, _ = plot_positions_3d(pos, box_length=params.l_box_red, view="111")
         fig.savefig(PLOTS_DIR / f"{stage}_pos_{run}.png", dpi=150, bbox_inches="tight")
         plt.close(fig)
 
     # 2. Compute reduced and SI pressure time series from stored virials
-    virials = save_run.read_dataset(filepath, name="observables/virial", run_id=run)
+    virials = experiments.read_dataset(filepath, name="observables/virial", run_id=run)
     p_red = np.array(
         [
             pressure(

@@ -1,4 +1,4 @@
-# save_run.py
+# experiments.py
 """
 HDF5 storage for single- and multi-stage Lennard-Jones experiments.
 
@@ -63,7 +63,7 @@ _UNITS_SUFFIX = "_units"
 _METADATA_UNITS = {"K_B": "J/K", "N_A": "1/mol"}
 TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
 
-_REPO_DIR = Path(__file__).resolve().parent
+_REPO_DIR = Path(__file__).resolve().parent.parent
 
 # Fields that must remain identical when continuing a trajectory into a new run.
 _CONTINUATION_INVARIANTS: tuple[tuple[str, str], ...] = (
