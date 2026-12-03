@@ -22,7 +22,7 @@
 SIInput ─▶ SimulationParameters ─▶ lattice.fcc() ─▶ experiments.create_experiment() [runs/run_000]
                                                            │
 SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
-       ├─▶ experiments.save_stage_results() ─▶ prepare_continuation() ─▶ [runs/run_001]
+       ├─▶ experiments.save_results() ─▶ prepare_continuation() ─▶ [runs/run_001]
        └─▶ analyze.py ─▶ load_parameters() / read_dataset() ─▶ lj_sim.pressure() ─▶ plot_positions_3d()
 ```
 
@@ -30,7 +30,7 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
 2. **Initialization (`modules/system_init/lattice.py`):** `lattice.fcc(params)` builds an $(N, 3)$ FCC coordinate array in reduced box units $[0, L^*)$ and applies optional uniform random `jiggle`.
 3. **Experiment Creation (`modules/experiments.py`):** `experiments.create_experiment()` creates a timestamped HDF5 file (`schema_version = 3`), initializes `runs/run_000`, and persists `inputs/`, `derived/`, `metadata/`, `units/`, `provenance/`, and `positions/initial`.
 4. **Rust Kernel Execution (`lj_sim.run_simulation` $\rightarrow$ `engine/src/simulations/`):** Calling `run_simulation(SimMethod.Mc, start_positions, params)` extracts `ReducedParams` via PyO3 and dispatches to `mc::run_mc` (whereas `SimMethod.Hmc` currently dispatches to the unimplemented `hmc::run_hmc` stub). `run_mc` validates the configuration via `particle_potential_and_virial`, seeds `ChaCha8Rng`, optionally calibrates `max_disp` on a scratch clone via `tune_max_disp`, runs `n_eq` discarded equilibration sweeps, and runs `n_iter - n_eq` production sweeps using $O(N)$ `particle_i_energy` trial evaluations (`mc_move`) while sampling $O(N^2)$ `particle_potential_and_virial` every `n_sample` sweeps.
-5. **HDF5 Persistence & Stage Chaining (`modules/experiments.py`):** `experiments.save_stage_results()` writes `positions/final`, `observables/potential_energy`, `observables/virial`, and `results` attributes (`method`, `acceptance_ratio`, `final_step_size`). For multi-stage runs, `run_continuation()` in `main.py` calls `experiments.prepare_continuation()`, which validates continuation invariants, seeds `run_001/positions/initial` from `run_000/positions/final`, executes `run_simulation()`, and saves Stage 2 results.
+5. **HDF5 Persistence & Stage Chaining (`modules/experiments.py`):** `experiments.save_results()` writes `positions/final`, `observables/potential_energy`, `observables/virial`, and `results` attributes (`method`, `acceptance_ratio`, `final_step_size`). For multi-stage runs, `run_continuation()` in `main.py` calls `experiments.prepare_continuation()`, which validates continuation invariants, seeds `run_001/positions/initial` from `run_000/positions/final`, executes `run_simulation()`, and saves Stage 2 results.
 6. **Post-Processing (`analyze.py`, `analysis/plotting.py`):** `analyze.py` reloads `SimulationParameters` via `experiments.load_parameters()`, reads `positions/*` and `observables/virial` via `experiments.read_dataset()`, plots 3D configurations with `plot_positions_3d()`, and computes instantaneous reduced and SI pressures on the fly using `lj_sim.pressure()` and `params.convert_pressure_to_SI()`.
 
 ## 2. Current Codebase Hierarchy
@@ -111,10 +111,10 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
   * `analytics/` : Empty directory (no Python modules implemented yet).
   * `experiments.py`
       * `[fn] _git` / `[fn] _write_with_units` / `[fn] _read_values` / `[fn] _format_run_id` / `[fn] _resolve_run_group` / `[fn] _init_stage_group` : Internal git metadata, unit-attribute, and HDF5 stage-group helpers.
-      * `[fn] write_parameters` / `[fn] write_provenance` / `[fn] write_dataset` : Writes parameter groups, runtime/git provenance, and datasets to an HDF5 group.
+      * `[fn] _write_parameters` / `[fn] _write_provenance` / `[fn] _write_dataset` : Internal helpers that write parameter groups, runtime/git provenance, and datasets to an HDF5 group.
       * `[fn] create_experiment` : Creates a new schema-v3 HDF5 file and initializes `runs/run_000`.
       * `[fn] prepare_continuation` : Validates continuation invariants against a parent stage and initializes the next `runs/run_XXX` from `positions/final`.
-      * `[fn] save_stage_results` : Writes `positions/final`, `observables/potential_energy`, `observables/virial`, and `results` attributes.
+      * `[fn] save_results` : Writes `positions/final`, `observables/potential_energy`, `observables/virial`, and `results` attributes.
       * `[fn] list_runs` / `[fn] load_parameters` / `[fn] read_dataset` : Read utilities for enumerating stages, rebuilding/verifying `SimulationParameters`, and loading datasets.
   * `system_init/`
     * `__init__.py` : Empty package marker.
@@ -138,6 +138,7 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
   * Plotting
 * **Kernel**
   * Observables & Interactions
+    *
   * Method
     * NPT Monte Carlo
     * HMC

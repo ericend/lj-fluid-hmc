@@ -32,7 +32,7 @@ def run_continuation(
     """Continue from the last stored run's final positions with new parameters."""
     run_id, start_positions = experiments.prepare_continuation(exp_path, params)
     res = run_simulation(method, start_positions, params)
-    experiments.save_stage_results(exp_path, run_id, method, res)
+    experiments.save_results(exp_path, run_id, method, res)
     print(f"[{run_id}] {res}")
     return run_id, res
 
@@ -69,7 +69,7 @@ def main() -> None:
     plt.close(fig)
 
     res_30k = run_simulation(SimMethod.Mc, start_positions, params_30k)
-    experiments.save_stage_results(exp_path, run_0, SimMethod.Mc, res_30k)
+    experiments.save_results(exp_path, run_0, SimMethod.Mc, res_30k)
     print(f"[{run_0}] {res_30k}")
 
     # ------------------------------------------------------------------

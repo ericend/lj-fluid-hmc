@@ -63,7 +63,7 @@ _UNITS_SUFFIX = "_units"
 _METADATA_UNITS = {"K_B": "J/K", "N_A": "1/mol"}
 TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
 
-_REPO_DIR = Path(__file__).resolve().parent.parent
+_REPO_DIR = Path(__file__).resolve().parent.parent.parent
 
 # Fields that must remain identical when continuing a trajectory into a new run.
 _CONTINUATION_INVARIANTS: tuple[tuple[str, str], ...] = (
@@ -128,7 +128,7 @@ def _resolve_run_group(f: h5py.File, run_id: str | None) -> h5py.Group:
     return runs_grp[target]
 
 
-def write_parameters(group: h5py.Group, params: SimulationParameters) -> None:
+def _write_parameters(group: h5py.Group, params: SimulationParameters) -> None:
     """Write a run's parameters into ``group`` (a file or any subgroup)."""
     if "inputs" in group:
         raise ValueError(f"{group.name!r} already contains run parameters.")
@@ -142,7 +142,7 @@ def write_parameters(group: h5py.Group, params: SimulationParameters) -> None:
     group.attrs["summary"] = params.summary()
 
 
-def write_provenance(group: h5py.Group, started: datetime | None = None) -> None:
+def _write_provenance(group: h5py.Group, started: datetime | None = None) -> None:
     """Record where and when a stage was executed, in a ``provenance`` subgroup."""
     started = started or datetime.now(UTC)
     commit = _git("rev-parse", "HEAD")
@@ -167,7 +167,7 @@ def write_provenance(group: h5py.Group, started: datetime | None = None) -> None
     )
 
 
-def write_dataset(
+def _write_dataset(
     group: h5py.Group,
     name: str,
     data: npt.ArrayLike,
@@ -193,9 +193,9 @@ def _init_stage_group(
 ) -> None:
     stage = runs_grp.create_group(run_id)
     stage.attrs["parent_run"] = parent_run
-    write_parameters(stage, params)
-    write_provenance(stage, started=started)
-    write_dataset(
+    _write_parameters(stage, params)
+    _write_provenance(stage, started=started)
+    _write_dataset(
         stage,
         "positions/initial",
         np.asarray(initial_positions, dtype=np.float64),
@@ -308,7 +308,7 @@ def prepare_continuation(
     return new_run_id, positions
 
 
-def save_stage_results(
+def save_results(
     path: str | Path,
     run_id: str,
     method: object,
@@ -327,19 +327,19 @@ def save_stage_results(
         if "results" in stage or "positions/final" in stage:
             raise ValueError(f"Results have already been saved for {run_id!r}.")
 
-        write_dataset(
+        _write_dataset(
             stage,
             "positions/final",
             np.asarray(results.positions, dtype=np.float64),
             units="sigma",
         )
-        write_dataset(
+        _write_dataset(
             stage,
             "observables/potential_energy",
             np.asarray(results.potential_energies, dtype=np.float64),
             units="epsilon",
         )
-        write_dataset(
+        _write_dataset(
             stage,
             "observables/virial",
             np.asarray(results.virials, dtype=np.float64),
@@ -395,16 +395,16 @@ def read_dataset(
 
     Args:
         path: Path to the experiment HDF5 file.
+        name: Relative dataset path within the run stage (e.g.
+            ``"observables/potential_energy"`` or ``"positions/final"``).
         run_id: Stage group name inside ``runs/`` (e.g. ``"run_000"``). If ``None``,
             resolves to the latest sorted stage via :func:`_resolve_run_group`.
-        dataset: Relative dataset path within the run stage (e.g.
-            ``"observables/potential_energy"`` or ``"positions/final"``).
 
     Returns:
         NumPy ``float64`` array containing the dataset loaded into memory.
 
     Raises:
-        KeyError: If ``run_id`` or ``dataset`` does not exist, or if ``dataset`` points to
+        KeyError: If ``run_id`` or ``name`` does not exist, or if ``name`` points to
             an attribute-only group rather than a dataset.
     """
     with h5py.File(path, "r") as f:

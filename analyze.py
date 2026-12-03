@@ -7,7 +7,7 @@ import numpy as np
 
 from analysis.plotting import plot_positions_3d
 from lj_sim import pressure
-from modules.experiments import experiments
+from modules import experiments
 
 ROOT = Path(__file__).resolve().parent
 STAMP = datetime.now().strftime("%Y%m%d")
