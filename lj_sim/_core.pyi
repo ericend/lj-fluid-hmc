@@ -11,13 +11,15 @@ class SimMethod:
 
 class SimulationResult:
     """
-    Unified output returned to Python for both MC and HMC runs.
+    Unified output returned from the Rust kernel for both MC and HMC runs.
     """
     acceptance_ratio: float
-    max_disp: Any
-    positions: list[list[float]]
+    max_disp: float
+    n_frames: int
+    n_particles: int
     potential_energies: list[float]
     step_size: float
+    trajectory_bytes: bytes
     virials: list[float]
 
 def pressure(n, box_len, temperature, virial):

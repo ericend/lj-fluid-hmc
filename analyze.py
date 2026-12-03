@@ -33,8 +33,11 @@ for run in runs:
             print(f"  {key}: {val}")
 
     # 1. Plot both initial and final 3D configurations
-    for stage in ("initial", "final"):
-        pos = experiments.read_dataset(filepath, name=f"positions/{stage}", run_id=run)
+    initial_pos = experiments.read_dataset(
+        filepath, name="positions/initial", run_id=run
+    )
+    traj = experiments.read_dataset(filepath, name="positions/trajectory", run_id=run)
+    for stage, pos in (("initial", initial_pos), ("final", traj[-1])):
         fig, _ = plot_positions_3d(pos, box_length=params.l_box_red, view="111")
         fig.savefig(PLOTS_DIR / f"{stage}_pos_{run}.png", dpi=150, bbox_inches="tight")
         plt.close(fig)

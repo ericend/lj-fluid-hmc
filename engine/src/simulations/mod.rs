@@ -3,6 +3,7 @@ pub mod mc;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
 use crate::observables::potential::CutoffOptions;
 
@@ -47,31 +48,53 @@ pub struct ReducedParams {
     pub n_particles: f64,
 }
 
-/// Unified output returned to Python for both MC and HMC runs.
-#[pyclass(get_all)]
+/// Unified output returned from the Rust kernel for both MC and HMC runs.
+#[pyclass]
 #[derive(Debug, Clone)]
 pub struct SimulationResult {
-    /// Final particle positions (σ), one `[x, y, z]` per particle.
-    pub positions: Vec<[f64; 3]>,
-    /// Sampled potential energies per particle (reduced units).
+    /// Sampled production trajectory flattened in row-major `(M, N, 3)` order (σ).
+    pub trajectory_flat: Vec<f64>,
+    /// Number of sampled production frames `M`.
+    #[pyo3(get)]
+    pub n_frames: usize,
+    /// Number of particles `N` per frame.
+    #[pyo3(get)]
+    pub n_particles: usize,
+    /// Sampled potential energies (reduced units).
+    #[pyo3(get)]
     pub potential_energies: Vec<f64>,
     /// Sampled virials (reduced units), for pressure calculation.
+    #[pyo3(get)]
     pub virials: Vec<f64>,
     /// Fraction of accepted moves (MC) or trajectories (HMC).
+    #[pyo3(get)]
     pub acceptance_ratio: f64,
     /// Final maximum displacement (σ) after any tuning.
+    #[pyo3(get)]
     pub max_disp: f64,
     /// Final step size (σ): the MC displacement or HMC integration step.
+    #[pyo3(get)]
     pub step_size: f64,
 }
 
 #[pymethods]
 impl SimulationResult {
+    /// Raw native-endian `float64` buffer for zero-overhead transfer to NumPy.
+    #[getter]
+    fn trajectory_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        let mut bytes =
+            Vec::with_capacity(self.trajectory_flat.len() * std::mem::size_of::<f64>());
+        for &val in &self.trajectory_flat {
+            bytes.extend_from_slice(&val.to_ne_bytes());
+        }
+        PyBytes::new(py, &bytes)
+    }
+
     fn __repr__(&self) -> String {
         format!(
-            "SimulationResult(n_particles={}, samples={}, acceptance_ratio={:.4}, step_size={:.4})",
-            self.positions.len(),
-            self.potential_energies.len(),
+            "SimulationResult(n_particles={}, frames={}, acceptance_ratio={:.4}, step_size={:.4})",
+            self.n_particles,
+            self.n_frames,
             self.acceptance_ratio,
             self.step_size,
         )

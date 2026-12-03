@@ -24,13 +24,13 @@ File layout
         │   ├── provenance/      attrs: timestamp, git commit, versions, argv
         │   ├── positions/
         │   │   ├── initial      (N, 3) float64  [units = "sigma"]
-        │   │   └── final        (N, 3) float64  [units = "sigma"]
+        │   │   └── trajectory   (M, N, 3) float64  [units = "sigma"]
         │   ├── observables/
         │   │   ├── potential_energy  (M,) float64  [units = "epsilon"]
         │   │   └── virial            (M,) float64  [units = "epsilon"]
         │   └── results/         attrs: method, acceptance_ratio, final_step_size
         └── run_001/
-            └── ... (chained from run_000/positions/final)
+            └── ... (chained from run_000/positions/trajectory[-1])
 """
 
 from __future__ import annotations
@@ -57,7 +57,8 @@ if TYPE_CHECKING:
 # Layout version of the HDF5 file itself (not `PARAMETERS_SCHEMA_VERSION`).
 # 2: added `<name>_units` attributes next to each value.
 # 3: hierarchical `runs/run_XXX` experiment layout with stage continuation.
-FILE_SCHEMA_VERSION = 3
+# 4: store `positions/trajectory` (M, N, 3) instead of `positions/final`.
+FILE_SCHEMA_VERSION = 4
 
 _UNITS_SUFFIX = "_units"
 _METADATA_UNITS = {"K_B": "J/K", "N_A": "1/mol"}
@@ -271,10 +272,16 @@ def prepare_continuation(
             raise KeyError(f"Parent run {source_id!r} does not exist.")
 
         source_grp = runs_grp[source_id]
-        if "positions/final" not in source_grp:
+        if "positions/trajectory" in source_grp:
+            positions = np.array(
+                source_grp["positions/trajectory"][-1], dtype=np.float64
+            )
+        elif "positions/final" in source_grp:
+            positions = np.array(source_grp["positions/final"][()], dtype=np.float64)
+        else:
             raise RuntimeError(
-                f"Parent run {source_id!r} has no 'positions/final'; "
-                "save its results before starting a continuation."
+                f"Parent run {source_id!r} has no 'positions/trajectory' or "
+                "'positions/final'; save its results before starting a continuation."
             )
 
         parent_params = SimulationParameters.from_dict(
@@ -292,7 +299,6 @@ def prepare_continuation(
                     f"{old_val!r}, new run has {new_val!r}."
                 )
 
-        positions = np.array(source_grp["positions/final"][()], dtype=np.float64)
         next_index = max(int(name.split("_")[1]) for name in existing) + 1
         new_run_id = _format_run_id(next_index)
 
@@ -315,22 +321,26 @@ def save_results(
     results: Any,  # noqa: ANN401
 ) -> None:
     """
-    Write final positions, observable trajectories, and summary metrics to ``run_id``.
+    Write trajectory, observable series, and summary metrics to ``run_id``.
 
-    Refuses to overwrite if ``positions/final`` or ``results`` already exists.
+    Refuses to overwrite if ``positions/trajectory`` or ``results`` already exists.
     """
     method_name = getattr(method, "name", str(method))
     step_unit = "sigma" if method_name.lower() == "mc" else "tau"
 
     with h5py.File(path, "r+") as f:
         stage = _resolve_run_group(f, run_id)
-        if "results" in stage or "positions/final" in stage:
+        if (
+            "results" in stage
+            or "positions/trajectory" in stage
+            or "positions/final" in stage
+        ):
             raise ValueError(f"Results have already been saved for {run_id!r}.")
 
         _write_dataset(
             stage,
-            "positions/final",
-            np.asarray(results.positions, dtype=np.float64),
+            "positions/trajectory",
+            np.asarray(results.trajectory, dtype=np.float64),
             units="sigma",
         )
         _write_dataset(
@@ -381,9 +391,9 @@ def read_dataset(
 ) -> npt.NDArray[np.float64]:
     """Read dataset ``name`` from ``runs/<run_id>`` (defaults to latest run) into memory.
 
-    Available datasets inside ``runs/<run_id>/`` (``FILE_SCHEMA_VERSION = 3``):
+    Available datasets inside ``runs/<run_id>/`` (``FILE_SCHEMA_VERSION = 4``):
     - ``"positions/initial"``: Initial coordinates, shape ``(N, 3)``, ``float64`` [units: ``"sigma"``]
-    - ``"positions/final"``: Final coordinates, shape ``(N, 3)``, ``float64`` [units: ``"sigma"``]
+    - ``"positions/trajectory"``: Sampled production coordinates, shape ``(M, N, 3)``, ``float64`` [units: ``"sigma"``]
     - ``"observables/potential_energy"``: Potential energy series, shape ``(M,)``, ``float64`` [units: ``"epsilon"``]
     - ``"observables/virial"``: Virial series, shape ``(M,)``, ``float64`` [units: ``"epsilon"``]
 

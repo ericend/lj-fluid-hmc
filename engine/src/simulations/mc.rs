@@ -229,6 +229,7 @@ pub fn run_mc(
     let mut last_print = Instant::now();
     let n_prod = params.n_iter - params.n_eq;
     let n_samples = n_prod / params.n_sample;
+    let mut trajectory_flat = Vec::with_capacity(n_samples * n * 3);
     let mut potential_energies = Vec::with_capacity(n_samples);
     let mut virials = Vec::with_capacity(n_samples);
     let mut accepted_moves = 0usize;
@@ -251,6 +252,9 @@ pub fn run_mc(
         if sweep % params.n_sample == 0 {
             let energetics =
                 particle_potential_and_virial(positions, params.l_box_red, cutoff, options)?;
+            for pos in positions.iter() {
+                trajectory_flat.extend_from_slice(pos);
+            }
             potential_energies.push(energetics.potential_energy());
             virials.push(energetics.virial);
         }
@@ -275,7 +279,9 @@ pub fn run_mc(
     }
 
     Ok(SimulationResult {
-        positions: positions.to_vec(),
+        trajectory_flat,
+        n_frames: potential_energies.len(),
+        n_particles: n,
         potential_energies,
         virials,
         max_disp,

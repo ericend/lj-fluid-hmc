@@ -4,7 +4,7 @@
 ````
 
 - **Active Python Package:** `lj_sim` (compiled from `engine/Cargo.toml` via Maturin as `lj_sim._core`)
-- **HDF5 File Schema Version:** `3` (`FILE_SCHEMA_VERSION = 3` in `modules/experiments.py`)
+- **HDF5 File Schema Version:** `4` (`FILE_SCHEMA_VERSION = 4` in `modules/experiments.py`)
 - **Parameters Schema Version:** `2` (`PARAMETERS_SCHEMA_VERSION = 2` in `modules/system_init/parameters.py`)
 
 
@@ -28,10 +28,10 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
 
 1. **Configuration (`main.py`, `modules/system_init/parameters.py`):** `main()` constructs `SIInput` in SI units and wraps it in `SimulationParameters`, which validates constraints ($N = 4n^3$, `r_cut_red < l_box_red / 2`, `max_disp_red <= l_box_red / 2`), resolves a 63-bit integer `seed` if `None`, and precomputes all dimensionless `*_red` and `*_SI` properties.
 2. **Initialization (`modules/system_init/lattice.py`):** `lattice.fcc(params)` builds an $(N, 3)$ FCC coordinate array in reduced box units $[0, L^*)$ and applies optional uniform random `jiggle`.
-3. **Experiment Creation (`modules/experiments.py`):** `experiments.create_experiment()` creates a timestamped HDF5 file (`schema_version = 3`), initializes `runs/run_000`, and persists `inputs/`, `derived/`, `metadata/`, `units/`, `provenance/`, and `positions/initial`.
-4. **Rust Kernel Execution (`lj_sim.run_simulation` $\rightarrow$ `engine/src/simulations/`):** Calling `run_simulation(SimMethod.Mc, start_positions, params)` extracts `ReducedParams` via PyO3 and dispatches to `mc::run_mc` (whereas `SimMethod.Hmc` currently dispatches to the unimplemented `hmc::run_hmc` stub). `run_mc` validates the configuration via `particle_potential_and_virial`, seeds `ChaCha8Rng`, optionally calibrates `max_disp` on a scratch clone via `tune_max_disp`, runs `n_eq` discarded equilibration sweeps, and runs `n_iter - n_eq` production sweeps using $O(N)$ `particle_i_energy` trial evaluations (`mc_move`) while sampling $O(N^2)$ `particle_potential_and_virial` every `n_sample` sweeps.
-5. **HDF5 Persistence & Stage Chaining (`modules/experiments.py`):** `experiments.save_results()` writes `positions/final`, `observables/potential_energy`, `observables/virial`, and `results` attributes (`method`, `acceptance_ratio`, `final_step_size`). For multi-stage runs, `run_continuation()` in `main.py` calls `experiments.prepare_continuation()`, which validates continuation invariants, seeds `run_001/positions/initial` from `run_000/positions/final`, executes `run_simulation()`, and saves Stage 2 results.
-6. **Post-Processing (`analyze.py`, `analysis/plotting.py`):** `analyze.py` reloads `SimulationParameters` via `experiments.load_parameters()`, reads `positions/*` and `observables/virial` via `experiments.read_dataset()`, plots 3D configurations with `plot_positions_3d()`, and computes instantaneous reduced and SI pressures on the fly using `lj_sim.pressure()` and `params.convert_pressure_to_SI()`.
+3. **Experiment Creation (`modules/experiments.py`):** `experiments.create_experiment()` creates a timestamped HDF5 file (`schema_version = 4`), initializes `runs/run_000`, and persists `inputs/`, `derived/`, `metadata/`, `units/`, `provenance/`, and `positions/initial`.
+4. **Rust Kernel Execution (`lj_sim.run_simulation` $\rightarrow$ `engine/src/simulations/`):** Calling `run_simulation(SimMethod.Mc, start_positions, params)` extracts `ReducedParams` via PyO3 and dispatches to `mc::run_mc` (whereas `SimMethod.Hmc` currently dispatches to the unimplemented `hmc::run_hmc` stub). `run_mc` validates the configuration via `particle_potential_and_virial`, seeds `ChaCha8Rng`, optionally calibrates `max_disp` on a scratch clone via `tune_max_disp`, runs `n_eq` discarded equilibration sweeps, and runs `n_iter - n_eq` production sweeps using $O(N)$ `particle_i_energy` trial evaluations (`mc_move`) while sampling $O(N^2)$ `particle_potential_and_virial` and appending flattened coordinates every `n_sample` sweeps. `lj_sim.run_simulation` unpacks the raw `trajectory_bytes` buffer into a `(M, N, 3)` NumPy array on `SimulationResult.trajectory`.
+5. **HDF5 Persistence & Stage Chaining (`modules/experiments.py`):** `experiments.save_results()` writes `positions/trajectory` `(M, N, 3)`, `observables/potential_energy`, `observables/virial`, and `results` attributes (`method`, `acceptance_ratio`, `final_step_size`). For multi-stage runs, `run_continuation()` in `main.py` calls `experiments.prepare_continuation()`, which validates continuation invariants, seeds `run_001/positions/initial` from `run_000/positions/trajectory[-1]`, executes `run_simulation()`, and saves Stage 2 results.
+6. **Post-Processing (`analyze.py`, `analysis/plotting.py`):** `analyze.py` reloads `SimulationParameters` via `experiments.load_parameters()`, reads `positions/initial`, `positions/trajectory`, and `observables/virial` via `experiments.read_dataset()`, plots initial and final 3D configurations (`traj[-1]`) with `plot_positions_3d()`, and computes instantaneous reduced and SI pressures on the fly using `lj_sim.pressure()` and `params.convert_pressure_to_SI()`.
 
 ## 2. Current Codebase Hierarchy
 
@@ -90,7 +90,7 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
       * `mod.rs`
         * `[enum] SimMethod` : Sampling algorithm enum (`Mc`, `Hmc`) exposed via PyO3.
         * `[struct] ReducedParams` : `FromPyObject` adapter extracting reduced parameters from Python `SimulationParameters`.
-        * `[struct] SimulationResult` : PyO3 result struct (`positions`, `potential_energies`, `virials`, `acceptance_ratio`, `max_disp`, `step_size`) with `[fn] __repr__`.
+        * `[struct] SimulationResult` : PyO3 result struct (`n_frames`, `n_particles`, `potential_energies`, `virials`, `acceptance_ratio`, `max_disp`, `step_size`) with `[fn] trajectory_bytes` getter and `[fn] __repr__`.
         * `[fn] run_simulation` : PyO3 simulation entrypoint dispatching `SimMethod::Mc` to `mc::run_mc` and `SimMethod::Hmc` to `hmc::run_hmc`.
       * `mc.rs`
         * `[fn] progress_bar` : Formats a fixed-width Unicode progress bar for `stderr`.
@@ -104,8 +104,8 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
   * `_core.pyi` : Type stub file still targeted by `tools/gen_stubs.py` (`OUTPUT_PATH`), holding docstrings introspected from `lj_sim._core`.
 
 * **`lj_sim/`** *(active Python package for the compiled Rust extension)*
-  * `__init__.py` : Re-exports `SimMethod`, `SimulationResult`, `pressure`, and `run_simulation` from `._core`.
-  * `_core.pyi` : Type stubs for `lj_sim._core` (out of sync with `tools/gen_stubs.py`; `max_disp` typed as `Any`, missing `pressure` docstring).
+  * `__init__.py` : Wraps `_core.run_simulation` to unpack `trajectory_bytes` into a `(M, N, 3)` NumPy `NDArray[np.float64]` on `[class] SimulationResult`, and re-exports `SimMethod` and `pressure`.
+  * `_core.pyi` : Type stubs for `lj_sim._core`.
 
 * **`modules/`**
   * `analytics/` : Empty directory (no Python modules implemented yet).
@@ -138,16 +138,19 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
   * Plotting
 * **Kernel**
   * Observables & Interactions
-    *
+    * [x] Change from saving single positions (init / final) to saving trajectories
+      * [x] Update docs
+      * [x] Update experiments.py to accomodate trajs.
   * Method
     * NPT Monte Carlo
     * HMC
 * **Front End & Tooling**
   * Workflow & Orchestration
     * modules/system_init/parameters.py
-      * [ ][fn]reduced_input: Just as SIInput but with reduced units
-        * [ ] Update section 1.1
-    * modules/hdf5_io/save_run.py
+      * [ ] [fn]reduced_input: Just as SIInput but with reduced units
+        * [] Update section 1.1
+    * modules/experiments.py
       * [x] Rename to "experiments" and flatten module
       * [x] Update docs
+      * [ ] Add HDF5 compression (e.g. `lzf` / `gzip`) for `positions/trajectory` datasets
   * Maintenance & Verification
