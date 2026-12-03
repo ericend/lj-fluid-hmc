@@ -174,10 +174,12 @@ class SIInput:
         Velocity Verlet steps per HMC trajectory.
     n_iter : int, default: 10000
         Total number of simulation iterations (HMC trajectories or MC cycles).
+        Note: this includes n_eq, i.e. the number of steps discarded as equilibriation steps.
     n_eq : int, default: 1000
         Initial iterations discarded as equilibration.
     n_sample : int, default: 1
         Interval (in production iterations) between observable samples.
+        The default, 1, samples each stage.
     seed : int or None, default: None
         Non-negative seed for the random number generator. If None, a random
         seed is drawn once when `SimulationParameters` is built and recorded
