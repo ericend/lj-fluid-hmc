@@ -1,209 +1,26 @@
-import shutil
 from datetime import datetime
 from pathlib import Path
 
 import h5py
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter
 
 from analysis.plotting import plot_positions_3d
 from lj_sim import pressure
 from modules import experiments
+from modules.analytics import (
+    animate_chained_runs,
+    compute_cv_per_atom,
+    get_latest_experiment,
+    load_final_positions,
+    running_mean,
+)
 
 ROOT = Path(__file__).resolve().parent
 STAMP = datetime.now().strftime("%Y%m%d")
 DATA_DIR = ROOT / "results" / "data" / STAMP
 PLOTS_DIR = ROOT / "results" / "plots" / STAMP
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
-
-
-def get_latest_experiment(data_dir: Path) -> Path:
-    """Return the most recently modified experiment HDF5 file in data_dir."""
-    files = sorted(data_dir.glob("experiment*.hdf5"), key=lambda p: p.stat().st_mtime)
-    if not files:
-        raise FileNotFoundError(f"No experiment HDF5 files found in {data_dir}")
-    return files[-1]
-
-
-def load_final_positions(filepath: Path, run_id: str) -> np.ndarray:
-    """Load final coordinates whether stored as positions/trajectory or positions/final."""
-    with h5py.File(filepath, "r") as h5f:
-        pos_grp = h5f[f"runs/{run_id}/positions"]
-        if "trajectory" in pos_grp:
-            return np.asarray(pos_grp["trajectory"][-1], dtype=np.float64)
-        return np.asarray(pos_grp["final"], dtype=np.float64)
-
-
-def running_mean(x: np.ndarray) -> np.ndarray:
-    """Compute cumulative running average."""
-    return np.cumsum(x) / np.arange(1, len(x) + 1)
-
-
-def compute_cv_per_atom(u_red: np.ndarray, t_red: float, n_particles: int) -> float:
-    """Compute C_V / (N * k_B) in NVT from reduced potential energy fluctuations."""
-    u_var = float(np.var(u_red, ddof=1))
-    return 1.5 + u_var / (n_particles * (t_red**2))
-
-
-def _draw_box_edges(ax: plt.Axes, box_length: float) -> None:
-    """Draw the 12 edges of a cubic periodic box [0, L]^3."""
-    corners = np.array(
-        [
-            [x, y, z]
-            for x in (0.0, box_length)
-            for y in (0.0, box_length)
-            for z in (0.0, box_length)
-        ]
-    )
-    for i in range(len(corners)):
-        for j in range(i + 1, len(corners)):
-            if np.sum(np.abs(corners[i] - corners[j]) > 0) == 1:
-                ax.plot3D(*zip(corners[i], corners[j]), color="k", lw=0.7, alpha=0.45)
-
-
-def _neighbor_counts(
-    positions: np.ndarray, box_l: float, r_shell: float = 1.35
-) -> np.ndarray:
-    """Count nearest neighbors within r_shell under periodic boundary conditions."""
-    diff = positions[:, None, :] - positions[None, :, :]
-    diff -= box_l * np.round(diff / box_l)
-    dist_sq = np.sum(diff * diff, axis=-1)
-    # Exclude self-distance (0.0)
-    return np.sum((dist_sq > 0.0) & (dist_sq < r_shell**2), axis=1)
-
-
-def animate_chained_runs(
-    filepath: Path,
-    out_dir: Path,
-    stride: int = 50,
-    fps: int = 24,
-) -> Path | None:
-    """Side-by-side 3D coordination animation + live potential energy tracker."""
-    frames_list: list[np.ndarray] = []
-    colors_list: list[np.ndarray] = []
-    u_series_list: list[np.ndarray] = []
-    labels: list[str] = []
-    stage_colors: list[str] = []
-    palette = ["#1f77b4", "#ff7f0e", "#d62728", "#17becf"]
-    box_l: float | None = None
-
-    with h5py.File(filepath, "r") as h5f:
-        for idx, run_id in enumerate(sorted(h5f["runs"].keys())):
-            pos_grp = h5f[f"runs/{run_id}/positions"]
-            if "trajectory" not in pos_grp:
-                continue
-
-            params = experiments.load_parameters(filepath, run_id)
-            if box_l is None:
-                box_l = params.l_box_red
-
-            traj = np.asarray(pos_grp["trajectory"][::stride], dtype=np.float64)
-            u_red = (
-                experiments.read_dataset(
-                    filepath, name="observables/potential_energy", run_id=run_id
-                )[::stride]
-                / params.n_particles
-            )
-
-            wrapped = np.mod(traj, params.l_box_red)
-            frames_list.append(wrapped)
-            u_series_list.append(u_red)
-            colors_list.extend(
-                [_neighbor_counts(frame, params.l_box_red) for frame in wrapped]
-            )
-
-            c = palette[idx % len(palette)]
-            for f_i in range(len(wrapped)):
-                sweep_num = (f_i * stride + 1) * params.n_sample
-                labels.append(
-                    f"{run_id} | T = {params.temperature_SI:.0f} K | sweep {sweep_num}"
-                )
-                stage_colors.append(c)
-
-    if not frames_list or box_l is None:
-        return None
-
-    all_frames = np.concatenate(frames_list, axis=0)
-    all_u = np.concatenate(u_series_list, axis=0)
-    frame_indices = np.arange(len(all_frames))
-
-    fig = plt.figure(figsize=(11.5, 5.2))
-    ax3d = fig.add_subplot(121, projection="3d")
-    ax_u = fig.add_subplot(122)
-
-    # Clean 3D box styling (off-axis [100] view)
-    ax3d.set_xlim(0.0, box_l)
-    ax3d.set_ylim(0.0, box_l)
-    ax3d.set_zlim(0.0, box_l)
-    ax3d.set_box_aspect((1, 1, 1))
-    ax3d.view_init(elev=12.0, azim=18.0)
-    ax3d.grid(False)
-    for axis in (ax3d.xaxis, ax3d.yaxis, ax3d.zaxis):
-        axis.pane.fill = False
-        axis.pane.set_edgecolor("none")
-    ax3d.set_xlabel(r"$x\ (\sigma)$")
-    ax3d.set_ylabel(r"$y\ (\sigma)$")
-    ax3d.set_zlabel(r"$z\ (\sigma)$")
-    _draw_box_edges(ax3d, box_l)
-
-    scat = ax3d.scatter(
-        all_frames[0, :, 0],
-        all_frames[0, :, 1],
-        all_frames[0, :, 2],
-        c=colors_list[0],
-        cmap="plasma",
-        vmin=4,
-        vmax=13,
-        s=55,
-        edgecolors="k",
-        linewidths=0.3,
-        alpha=0.9,
-        depthshade=False,
-    )
-    cbar = fig.colorbar(scat, ax=ax3d, shrink=0.68, pad=0.08)
-    cbar.set_label(r"Nearest Neighbors ($r < 1.35\,\sigma$)")
-
-    # Right panel: Potential Energy trace + moving vertical cursor
-    ax_u.plot(frame_indices, all_u, color="0.35", lw=1.0)
-    cursor = ax_u.axvline(0, color=stage_colors[0], lw=2.0)
-    dot = ax_u.scatter([0], [all_u[0]], color=stage_colors[0], s=45, zorder=5)
-    ax_u.set_xlim(0, len(all_frames) - 1)
-    ax_u.set_ylabel(r"Potential Energy $U^*/N$")
-    ax_u.set_xlabel(f"Animation Frame (stride = {stride} sweeps)")
-    ax_u.set_title("Thermodynamic State Tracker")
-    ax_u.grid(True, alpha=0.25)
-
-    title = fig.suptitle(
-        labels[0], fontsize=12, fontweight="bold", color=stage_colors[0]
-    )
-    fig.tight_layout()
-
-    def update(i: int):
-        pos = all_frames[i]
-        scat._offsets3d = (pos[:, 0], pos[:, 1], pos[:, 2])
-        scat.set_array(colors_list[i])
-        cursor.set_xdata([i, i])
-        cursor.set_color(stage_colors[i])
-        dot.set_offsets([[i, all_u[i]]])
-        dot.set_color(stage_colors[i])
-        title.set_text(labels[i])
-        title.set_color(stage_colors[i])
-        return scat, cursor, dot, title
-
-    anim = FuncAnimation(
-        fig, update, frames=len(all_frames), interval=1000 / fps, blit=False
-    )
-
-    if shutil.which("ffmpeg") is not None:
-        out_path = out_dir / "thermal_cycle_animation.mp4"
-        anim.save(out_path, writer=FFMpegWriter(fps=fps, bitrate=2500), dpi=130)
-    else:
-        out_path = out_dir / "thermal_cycle_animation.gif"
-        anim.save(out_path, writer=PillowWriter(fps=fps), dpi=110)
-
-    plt.close(fig)
-    return out_path
 
 
 def main() -> None:

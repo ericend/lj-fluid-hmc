@@ -1,4 +1,4 @@
-# lj-fluid-hmc Architecture & Codebase Map
+# **lj-fluid-hmc Architecture, Codebase Map & Todo**
 ```text
                        Parts of this document was made using AI
 ````
@@ -108,7 +108,20 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
   * `_core.pyi` : Type stubs for `lj_sim._core`.
 
 * **`modules/`**
-  * `analytics/` : Empty directory (no Python modules implemented yet).
+  * `analytics/`
+    * `__init__.py` : Re-exports `animate_chained_runs`, `compute_cv_per_atom`, `get_latest_experiment`, `load_final_positions`, `neighbor_counts`, and `running_mean`.
+    * `loaders.py`
+      * `[fn] get_latest_experiment` : Returns the most recently modified `experiment*.hdf5` file in a directory.
+      * `[fn] load_final_positions` : Loads the final `(N, 3)` coordinates from `positions/trajectory[-1]` (with `positions/final` fallback).
+    * `plotting.py`
+      * `[fn] _draw_box_edges` : Draws the 12 edges of a cubic periodic box onto a 3D Matplotlib `Axes3D`.
+      * `[fn] animate_chained_runs` : Renders a side-by-side 3D coordination animation and live potential-energy trace across chained runs.
+    * `statistics.py`
+      * `[fn] running_mean` : Computes the cumulative running average of a 1D series.
+    * `structure.py`
+      * `[fn] neighbor_counts` : Counts nearest neighbors within `r_shell` under periodic boundary conditions.
+    * `thermodynamics.py`
+      * `[fn] compute_cv_per_atom` : Computes $C_V / (N k_B)$ in NVT from reduced potential energy fluctuations.
   * `experiments.py`
       * `[fn] _git` / `[fn] _write_with_units` / `[fn] _read_values` / `[fn] _format_run_id` / `[fn] _resolve_run_group` / `[fn] _init_stage_group` : Internal git metadata, unit-attribute, and HDF5 stage-group helpers.
       * `[fn] _write_parameters` / `[fn] _write_provenance` / `[fn] _write_dataset` : Internal helpers that write parameter groups, runtime/git provenance, and datasets to an HDF5 group.
@@ -132,25 +145,37 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
 
 ## 3. Planned (Roadmap & To-Do)
 
-* **Analysis**
-  * Statistics
-  * Thermodynamics & Structure
-  * Plotting
-* **Kernel**
-  * Observables & Interactions
-    * [x] Change from saving single positions (init / final) to saving trajectories
-      * [x] Update docs
-      * [x] Update experiments.py to accomodate trajs.
-  * Method
-    * NPT Monte Carlo
-    * HMC
-* **Front End & Tooling**
-  * Workflow & Orchestration
-    * modules/system_init/parameters.py
-      * [ ] [fn]reduced_input: Just as SIInput but with reduced units
-        * [] Update section 1.1
-    * modules/experiments.py
-      * [x] Rename to "experiments" and flatten module
-      * [x] Update docs
-      * [ ] Add HDF5 compression (e.g. `lzf` / `gzip`) for `positions/trajectory` datasets
-  * Maintenance & Verification
+- **Analysis**
+  - Statistics
+    - [~] `[fn] g(r)` : Pair distribution function from trajectory snapshots.
+  - Thermodynamics & Structure
+    - [ ] `[fn] C_v / T / p` : Ensemble averages and fluctuation heat capacities.
+    - [ ] `[fn] pressure_components` : Decompose total pressure into kinetic ($p_{\text{kin}}$), pairwise virial ($p_{\text{vir}}$), and long-range tail ($p_{\text{corr}}$) contributions across production frames.
+  - Plotting
+    - [~] `[fn] timelapse_animation` : Synchronized 3D trajectory + observable animation.
+  - Recreation of "Lab MD Argon"
+    - [ ] "One Run" recreation
+    - [ ] Analytics validation against Argon tables
+- **Kernel**
+  - Observables & Interactions
+    - [x] Change from saving single positions (init / final) to saving trajectories
+      - [x] Update docs
+      - [x] Update `experiments.py` to accommodate trajectories
+    - [x] Verify that pressure is calculated using virial, kinetic ($N T^* / V^*$), and long-distance tail correction (`pressure.rs` + `potential.rs`)
+  - Method
+    - NPT Monte Carlo
+      - [ ] `[fn] mc_volume_move` : Execute an isotropic trial volume move ($V \rightarrow V + \Delta V$) with coordinate rescaling and NPT Metropolis acceptance in `engine/src/simulations/mc.rs`.
+    - HMC
+- **Front End & Tooling**
+  - Workflow & Orchestration
+    - [ ] [fn] fix_step_size_units_attr : Write "sigma" for SimMethod.Mc and "tau" for SimMethod.Hmc in experiments.save_results (currently hardcoded to "tau").
+    - `modules/analytics/`
+      - [~] Refactor `analyze.py` into reusable functions and classes (`loaders`, `plotting`, `stats`, `thermo`)
+    - `modules/system_init/parameters.py`
+      - [ ] `[class] ReducedInput` : Dimensionless input dataclass analogous to `SIInput`
+        - [ ] Update Section 1.1 (`SimulationParameters` initialization)
+    - `modules/experiments.py`
+      - [x] Rename to `experiments.py` and flatten module
+      - [x] Update docs
+      - [ ] Add HDF5 compression (`lzf` / `gzip`) for `positions/trajectory` datasets
+  - Maintenance & Verification
