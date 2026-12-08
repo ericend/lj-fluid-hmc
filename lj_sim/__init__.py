@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -11,6 +12,19 @@ from ._core import run_simulation as _run_simulation
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from . import experiments, system
+    from .experiments import (
+        Experiment,
+        create_experiment,
+        list_runs,
+        load_parameters,
+        prepare_continuation,
+        read_dataset,
+        run_continuation,
+        save_results,
+    )
+    from .system import SIInput, SimulationParameters, fcc
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,4 +78,53 @@ def run_simulation(
     )
 
 
-__all__ = ["SimMethod", "SimulationResult", "pressure", "run_simulation"]
+_LAZY_SUBMODULES = frozenset({"experiments", "system"})
+
+_LAZY_ATTRS: dict[str, tuple[str, str]] = {
+    "SIInput": (".system.parameters", "SIInput"),
+    "SimulationParameters": (".system.parameters", "SimulationParameters"),
+    "fcc": (".system.lattice", "fcc"),
+    "Experiment": (".experiments", "Experiment"),
+    "create_experiment": (".experiments", "create_experiment"),
+    "list_runs": (".experiments", "list_runs"),
+    "load_parameters": (".experiments", "load_parameters"),
+    "prepare_continuation": (".experiments", "prepare_continuation"),
+    "read_dataset": (".experiments", "read_dataset"),
+    "run_continuation": (".experiments", "run_continuation"),
+    "save_results": (".experiments", "save_results"),
+}
+
+
+def __getattr__(name: str) -> object:
+    if name in _LAZY_SUBMODULES:
+        module = importlib.import_module(f".{name}", __name__)
+        globals()[name] = module
+        return module
+    if name in _LAZY_ATTRS:
+        mod_path, attr_name = _LAZY_ATTRS[name]
+        module = importlib.import_module(mod_path, __name__)
+        value = getattr(module, attr_name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = [
+    "Experiment",
+    "SIInput",
+    "SimMethod",
+    "SimulationParameters",
+    "SimulationResult",
+    "create_experiment",
+    "experiments",
+    "fcc",
+    "list_runs",
+    "load_parameters",
+    "prepare_continuation",
+    "pressure",
+    "read_dataset",
+    "run_continuation",
+    "run_simulation",
+    "save_results",
+    "system",
+]

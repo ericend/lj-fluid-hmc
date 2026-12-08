@@ -47,12 +47,15 @@ from typing import TYPE_CHECKING, Any
 import h5py
 import numpy as np
 
-from modules.system_init.parameters import UNITS, SimulationParameters
+from .system.lattice import fcc
+from .system.parameters import UNITS, SimulationParameters
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     import numpy.typing as npt
+
+    from . import SimMethod, SimulationResult
 
 # Layout version of the HDF5 file itself (not `PARAMETERS_SCHEMA_VERSION`).
 # 2: added `<name>_units` attributes next to each value.
@@ -64,7 +67,7 @@ _UNITS_SUFFIX = "_units"
 _METADATA_UNITS = {"K_B": "J/K", "N_A": "1/mol"}
 TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
 
-_REPO_DIR = Path(__file__).resolve().parent.parent.parent
+_REPO_DIR = Path(__file__).resolve().parent.parent
 
 # Fields that must remain identical when continuing a trajectory into a new run.
 _CONTINUATION_INVARIANTS: tuple[tuple[str, str], ...] = (
@@ -431,3 +434,145 @@ def read_dataset(
                 f"(available datasets: {available})."
             )
         return np.asarray(stage[name][()], dtype=np.float64)
+
+
+def run_continuation(
+    path: str | Path,
+    params: SimulationParameters,
+    method: SimMethod | None = None,
+    *,
+    parent_run: str | None = None,
+    shifted: bool = False,
+    tail_correction: bool = True,
+    progress: bool = True,
+) -> tuple[str, SimulationResult]:
+    """Prepare the next stage, run the simulation, and save its results."""
+    from . import SimMethod as _SimMethod
+    from . import run_simulation
+
+    active_method = _SimMethod.Mc if method is None else method
+    run_id, start_positions = prepare_continuation(path, params, parent_run=parent_run)
+    try:
+        res = run_simulation(
+            active_method,
+            start_positions,
+            params,
+            shifted=shifted,
+            tail_correction=tail_correction,
+            progress=progress,
+        )
+    except Exception:
+        with h5py.File(path, "r+") as f:
+            runs_grp = f.get("runs")
+            if isinstance(runs_grp, h5py.Group) and run_id in runs_grp:
+                stage = runs_grp[run_id]
+                if isinstance(stage, h5py.Group) and "results" not in stage:
+                    del runs_grp[run_id]
+        raise
+
+    save_results(path, run_id, active_method, res)
+    return run_id, res
+
+
+class Experiment:
+    """Thin stateful handle to an HDF5 experiment file and its sequential stages."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+
+    def __repr__(self) -> str:
+        return f"Experiment({self.path!s})"
+
+    @classmethod
+    def create(
+        cls,
+        path: str | Path,
+        params: SimulationParameters,
+        initial_positions: npt.ArrayLike | None = None,
+        *,
+        timestamp: bool = False,
+    ) -> Experiment:
+        """Create a new HDF5 experiment and initialize ``run_000``.
+
+        If ``initial_positions`` is omitted, positions are generated with :func:`fcc`.
+        """
+        positions = fcc(params) if initial_positions is None else initial_positions
+        resolved_path, _ = create_experiment(
+            path, params, positions, timestamp=timestamp
+        )
+        return cls(resolved_path)
+
+    @classmethod
+    def open(cls, path: str | Path) -> Experiment:
+        """Attach to an existing HDF5 experiment file."""
+        resolved = Path(path)
+        if not resolved.exists():
+            raise FileNotFoundError(f"Experiment file does not exist: {resolved}")
+        return cls(resolved)
+
+    @property
+    def runs(self) -> list[str]:
+        """Sorted list of stage IDs in this experiment."""
+        return list_runs(self.path)
+
+    @property
+    def latest_run(self) -> str:
+        """ID of the most recent stage in this experiment."""
+        runs = self.runs
+        if not runs:
+            raise ValueError(f"No runs found in {self.path}.")
+        return runs[-1]
+
+    @property
+    def initial_positions(self) -> npt.NDArray[np.float64]:
+        """Initial coordinates stored on the first stage (``run_000``)."""
+        return self.read_dataset("positions/initial", run_id=self.runs[0])
+
+    def save(
+        self,
+        run_id: str,
+        method: SimMethod,
+        results: SimulationResult,
+    ) -> None:
+        """Save simulation results for ``run_id``."""
+        save_results(self.path, run_id, method, results)
+
+    def prepare_continuation(
+        self,
+        params: SimulationParameters,
+        *,
+        parent_run: str | None = None,
+    ) -> tuple[str, npt.NDArray[np.float64]]:
+        """Initialize the next ``run_XXX`` stage without running it yet."""
+        return prepare_continuation(self.path, params, parent_run=parent_run)
+
+    def continue_with(
+        self,
+        params: SimulationParameters,
+        method: SimMethod | None = None,
+        *,
+        parent_run: str | None = None,
+        shifted: bool = False,
+        tail_correction: bool = True,
+        progress: bool = True,
+    ) -> tuple[str, SimulationResult]:
+        """Prepare, run, and save a continuation stage."""
+        return run_continuation(
+            self.path,
+            params,
+            method=method,
+            parent_run=parent_run,
+            shifted=shifted,
+            tail_correction=tail_correction,
+            progress=progress,
+        )
+
+    def load_parameters(self, run_id: str | None = None) -> SimulationParameters:
+        """Rebuild and verify ``SimulationParameters`` for ``run_id`` (defaults to latest)."""
+        return load_parameters(self.path, run_id=run_id)
+
+    def read_dataset(
+        self, name: str, run_id: str | None = None
+    ) -> npt.NDArray[np.float64]:
+        """Read dataset ``name`` from ``run_id`` (defaults to latest)."""
+        return read_dataset(self.path, name=name, run_id=run_id)

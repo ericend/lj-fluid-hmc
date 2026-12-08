@@ -5,14 +5,13 @@ import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 
-from analysis.plotting import plot_positions_3d
-from lj_sim import pressure
-from modules import experiments
-from modules.analytics import (
+import lj_sim as lj
+from analysis import (
     animate_chained_runs,
     compute_cv_per_atom,
     get_latest_experiment,
     load_final_positions,
+    plot_positions_3d,
     running_mean,
 )
 
@@ -41,7 +40,7 @@ def main() -> None:
 
     for idx, run in enumerate(runs):
         print(f"\n{'=' * 50}\n=== {run} ===\n{'=' * 50}")
-        params = experiments.load_parameters(filepath, run)
+        params = lj.load_parameters(filepath, run)
         params.print_parameters()
 
         with h5py.File(filepath, "r") as h5f:
@@ -53,15 +52,13 @@ def main() -> None:
                 print(f"  {key}: {val}")
 
         # 1. Load observables and compute pressures
-        u_red = experiments.read_dataset(
+        u_red = lj.read_dataset(
             filepath, name="observables/potential_energy", run_id=run
         )
-        virials = experiments.read_dataset(
-            filepath, name="observables/virial", run_id=run
-        )
+        virials = lj.read_dataset(filepath, name="observables/virial", run_id=run)
         p_red = np.array(
             [
-                pressure(
+                lj.pressure(
                     params.n_particles,
                     params.l_box_red,
                     params.temperature_red,
