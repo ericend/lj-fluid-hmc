@@ -6,7 +6,7 @@ use rand_chacha::ChaCha8Rng;
 
 use super::{ReducedParams, SimulationResult};
 use crate::observables::potential::{
-    particle_i_energy, particle_potential_and_virial, CutoffOptions,
+    lj_particle_potential_and_virial, particle_i_energy, CutoffOptions,
 };
 
 const UPDATE_INTERVAL: Duration = Duration::from_millis(250);
@@ -20,7 +20,27 @@ fn progress_bar(current: usize, total: usize) -> String {
     format!("[{}{}]", "█".repeat(filled), "░".repeat(BAR_WIDTH - filled))
 }
 
-/// Attempts one single-particle Metropolis displacement in the NVT ensemble.
+/// Attempts one single-particle Metropolis move at constant `N`, `V`, `T` in reduced units.
+///
+/// Picks a random particle, nudges it within `[-max_disp, +max_disp]^3` (wrapped
+/// into `[0, box_len)`), and accepts with probability `min(1, exp(-beta * ΔU*))`.
+/// Overlaps (`ΔU* = +∞`) are immediately rejected.
+///
+/// # Arguments
+/// * `positions` - Reduced particle coordinates `[x*, y*, z*]` (`r* = r / σ`).
+/// * `box_len` - Reduced simulation box side length `L*` (`L / σ`).
+/// * `max_disp` - Reduced maximum step size `Δ_max*` along each axis (`Δ_max / σ`).
+/// * `beta` - Reduced inverse temperature `β* = 1 / T*` (`ε / (k_B T)`).
+/// * `cutoff_radius` - Reduced interaction cutoff `r_c*` (`r_c / σ`, `None` uses [`DEFAULT_CUTOFF`]).
+/// * `options` - Cutoff flags (`shifted` applies; `tail_correction` cancels out at fixed `N, V`).
+/// * `rng` - Random number generator.
+///
+/// # Returns
+/// `Ok(true)` if accepted (`positions[i]` updated), `Ok(false)` if rejected,
+/// or `Err` if `positions` is empty or `box_len`/`cutoff_radius` are invalid.
+///
+/// # References
+/// * Frenkel & Smit (2002), *Understanding Molecular Simulation*, Ch. 3, Sec. 3.2.1 (Alg. 2, p. 33) & Sec. 3.2.2 (p. 41).
 pub fn mc_move<R: Rng + ?Sized>(
     positions: &mut [[f64; 3]],
     box_len: f64,
@@ -52,6 +72,7 @@ pub fn mc_move<R: Rng + ?Sized>(
 
     let delta_u = u_new - u_old;
     if delta_u <= 0.0 || rng.random::<f64>() < (-beta * delta_u).exp() {
+        // Metropolis condition
         positions[i] = trial_pos;
         Ok(true)
     } else {
@@ -63,14 +84,11 @@ pub fn mc_move<R: Rng + ?Sized>(
 /// the per-sweep Metropolis acceptance rate lands in `[0.30, 0.50]`.
 ///
 /// Tuning runs on a throwaway clone of `initial_positions` before equilibration
-/// and production begin. Adjusting `max_disp` during an active Markov chain
-/// would break symmetric proposal probabilities and violate detailed balance;
-/// freezing the calibrated step size beforehand keeps the production chain
-/// strictly Markovian.
+/// and production begin.
 ///
 /// # Method
 ///
-/// 1. Clamps `params.max_disp_red` to `[1e-4, 0.5 * l_box_red]` (the upper
+/// 1. Clamps `params.max_disp_red` to `[1e-4, 0.5 * l_box_red]` in recued units (the upper
 ///    bound enforces the minimum image convention).
 /// 2. Runs up to `MAX_TUNE_SWEEPS` (`500`) sweeps of `N` single-particle
 ///    [`mc_move`] attempts on `scratch`.
@@ -111,8 +129,9 @@ fn tune_max_disp<R: Rng + ?Sized>(
     let beta = 1.0 / params.temperature_red;
     let cutoff = Some(params.r_cut_red);
 
-    let mut scratch = initial_positions.to_vec();
+    let mut scratch = initial_positions.to_vec(); // disposable pos.
     let mut max_disp = params.max_disp_red.clamp(1e-4, 0.5 * box_len);
+    //Larger steps can still be valid, but they wrap around and can amount to redundant moves.
 
     let mut last_print = Instant::now();
     let mut final_sweep = 0usize;
@@ -122,28 +141,31 @@ fn tune_max_disp<R: Rng + ?Sized>(
         final_sweep = sweep;
         let mut accepted = 0usize;
         for _ in 0..n {
+            // do n=number of particles trials
             if mc_move(&mut scratch, box_len, max_disp, beta, cutoff, options, rng)? {
                 accepted += 1;
             }
         }
 
-        last_acc = accepted as f64 / n as f64;
+        last_acc = accepted as f64 / n as f64; // last acceptance rate
         if progress && last_print.elapsed() >= UPDATE_INTERVAL {
             let bar = progress_bar(sweep, MAX_TUNE_SWEEPS);
             eprint!(
                 "\r[MC Tune] {bar} {sweep:>3}/{MAX_TUNE_SWEEPS} | dr_max = {max_disp:.4} | acc = {:>4.1}%   ",
-                100.0 * last_acc
+                100.0 * last_acc // print last acceptance ratio
             );
             let _ = io::stderr().flush();
             last_print = Instant::now();
         }
-
+        // tune the sweep:
         if sweep >= 20 && (0.30..=0.50).contains(&last_acc) {
             break;
         }
         if last_acc > 0.50 {
+            // too high
             max_disp = (max_disp * 1.05).min(0.5 * box_len);
         } else if last_acc < 0.30 {
+            // too low
             max_disp = (max_disp * 0.95).max(1e-4);
         }
     }
@@ -159,7 +181,67 @@ fn tune_max_disp<R: Rng + ?Sized>(
     Ok(max_disp)
 }
 
-/// Runs an NVT Metropolis Monte Carlo simulation (each iteration = 1 sweep of `N` trial moves).
+/// Runs an $NVT$ Metropolis Monte Carlo simulation of a Lennard-Jones fluid in
+/// reduced units ($\sigma = 1, \epsilon = 1, k_B = 1$).
+///
+/// * **Ensemble:** Samples the canonical configurational distribution
+///   $\mathcal{N}(\mathbf{r}^N) \propto \exp[-\beta^* U^*(\mathbf{r}^N)]$ with
+///   $\beta^* = 1 / T^*$ via random single-particle displacements (`N` moves = 1 sweep).
+///
+/// # Execution Phases
+///
+/// * **Validation:**
+///   * Checks parameter bounds (`n > 0`, `temperature_red > 0`,
+///     `0 < max_disp_red <= l_box_red / 2`, `n_eq < n_iter`, `n_sample >= 1`).
+///   * Calls [`lj_particle_potential_and_virial`] upfront to reject invalid
+///     cutoff geometry (`r_cut_red > l_box_red / 2`) or overlapping initial
+///     particles before entering the simulation loops.
+/// * **Step-Size Calibration (optional):**
+///   * When `params.tune_mc` is `true`, runs [`tune_max_disp`] on a scratch copy
+///     of `positions` to target a `30%–50%` acceptance rate before freezing
+///     `max_disp` for the Markov chain.
+/// * **Equilibration (`n_eq` sweeps):**
+///   * Evolves the Markov chain via [`mc_move`] without recording observables so
+///     initial lattice correlations decay.
+/// * **Production (`n_iter` sweeps):**
+///   * Evolves the Markov chain and tracks the single-move acceptance ratio.
+///   * Every `n_sample` sweeps, records a flattened coordinate frame (trajectories) into
+///     `trajectory_flat` and evaluates total potential energy and virial via
+///     [`lj_particle_potential_and_virial`].
+///
+/// # Arguments
+///
+/// * `positions` - Mutable coordinates `[x, y, z]` in reduced units ($\sigma$);
+///   updated in place to the final configuration.
+/// * `params` - Reduced simulation parameters (`temperature_red`, `l_box_red`,
+///   `r_cut_red`, `max_disp_red`, `tune_mc`, `n_eq`, `n_iter`, `n_sample`,
+///   `seed`).
+/// * `options` - Potential truncation, energy-shift, and long-range tail
+///   correction flags.
+/// * `progress` - Prints live progress bars to `stderr` when `true`.
+///
+/// # Returns
+///
+/// * `Ok(SimulationResult)` containing:
+///   * `trajectory_flat`: Row-major flattened coordinates (`n_frames * n * 3`, $\sigma$).
+///   * `n_frames`: Number of recorded production frames (`n_iter / n_sample`).
+///   * `n_particles`: Particle count `N`.
+///   * `potential_energies`: Sampled total potential energies ($\epsilon$).
+///   * `virials`: Sampled total virials ($\epsilon$), including tail corrections
+///     if enabled in `options`.
+///   * `max_disp` / `step_size`: Final maximum displacement ($\sigma$).
+///   * `acceptance_ratio`: Fraction of accepted production moves.
+///
+/// # Errors
+///
+/// * Returns `Err(&'static str)` if any parameter is out of range, initial
+///   geometry/coordinates fail validation, or step-size tuning fails to converge.
+///
+/// # References
+///
+/// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation* (2nd ed.),
+///   Ch. 3, Sec. 3.2.1–3.3.1, pp. 31–46 (Algorithms 1–2) & Ch. 5, Sec. 5.2.1,
+///   pp. 113–114. Academic Press.
 pub fn run_mc(
     positions: &mut [[f64; 3]],
     params: &ReducedParams,
@@ -184,12 +266,13 @@ pub fn run_mc(
     }
 
     let cutoff = Some(params.r_cut_red);
-    particle_potential_and_virial(positions, params.l_box_red, cutoff, options)?; // Validation step
+    lj_particle_potential_and_virial(positions, params.l_box_red, cutoff, options)?; // Validation step.
+                                                                                     // If we have errors this will catch it before loops start running
 
-    let mut rng = ChaCha8Rng::seed_from_u64(params.seed);
-    let beta = 1.0 / params.temperature_red;
+    let mut rng = ChaCha8Rng::seed_from_u64(params.seed); // build rng obj.
+    let beta = 1.0 / params.temperature_red; // kb effectively = 1 in reduced units
 
-    // tuning step
+    // tune max displacement to [30%, 50%]
     let max_disp = if params.tune_mc {
         tune_max_disp(positions, params, options, progress, &mut rng)?
     } else {
@@ -227,7 +310,7 @@ pub fn run_mc(
 
     // 2. Production phase
     let mut last_print = Instant::now();
-    let n_prod = params.n_iter - params.n_eq;
+    let n_prod = params.n_iter;
     let n_samples = n_prod / params.n_sample;
     let mut trajectory_flat = Vec::with_capacity(n_samples * n * 3);
     let mut potential_energies = Vec::with_capacity(n_samples);
@@ -250,8 +333,9 @@ pub fn run_mc(
         }
 
         if sweep % params.n_sample == 0 {
+            // record one frame every n_sample prod sweep
             let energetics =
-                particle_potential_and_virial(positions, params.l_box_red, cutoff, options)?;
+                lj_particle_potential_and_virial(positions, params.l_box_red, cutoff, options)?;
             for pos in positions.iter() {
                 trajectory_flat.extend_from_slice(pos);
             }

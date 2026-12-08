@@ -1,6 +1,6 @@
 # **lj-fluid-hmc Architecture, Codebase Map & Todo**
 ```text
-                       Parts of this document was made using AI
+                       Parts of this document was generated using AI
 ````
 
 - **Active Python Package:** `lj_sim` (compiled from `engine/Cargo.toml` via Maturin as `lj_sim._core`)
@@ -162,6 +162,9 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
       - [x] Update docs
       - [x] Update `experiments.py` to accommodate trajectories
     - [x] Verify that pressure is calculated using virial, kinetic ($N T^* / V^*$), and long-distance tail correction (`pressure.rs` + `potential.rs`)
+    - [ ] Move squareing of r_c and r outside of loops. 
+      - [ ] Currently: Most functions that need r^2 or r_c^2 calculates them theirselves.
+      - [ ] Proposed: Since we rarely need r or r_c it would pay off to remove that calculation from the funcs that gets called in the main loops.
   - Method
     - NPT Monte Carlo
       - [ ] `[fn] mc_volume_move` : Execute an isotropic trial volume move ($V \rightarrow V + \Delta V$) with coordinate rescaling and NPT Metropolis acceptance in `engine/src/simulations/mc.rs`.

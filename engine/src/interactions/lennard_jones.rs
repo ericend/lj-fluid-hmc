@@ -7,7 +7,7 @@
 ///
 /// `x > 0.0` is false for `NaN`, so `NaN` is rejected along with zero and
 /// negative values.
-fn check_inverse_powers(inv_r12: f64, inv_r6: f64) -> Result<(), &'static str> {
+fn check_even_inverse_powers(inv_r12: f64, inv_r6: f64) -> Result<(), &'static str> {
     let valid = |x: f64| x > 0.0 && x.is_finite();
     if valid(inv_r12) && valid(inv_r6) {
         Ok(())
@@ -16,99 +16,68 @@ fn check_inverse_powers(inv_r12: f64, inv_r6: f64) -> Result<(), &'static str> {
     }
 }
 
-/// Computes the dimensionless Lennard-Jones pair energy from precomputed
-/// inverse powers of the reduced separation.
+/// Lennard-Jones pair energy from precomputed inverse powers.
 ///
-/// Evaluates
-///
-/// ```text
-/// U*(r*) = 4 [ (1/r*)¹² − (1/r*)⁶ ] = 4 (inv_r12 − inv_r6)
-/// ```
-///
-/// where `r* = r/σ` is the separation in units of `σ`, and `U* = U/ε` is the
-/// energy in units of `ε`.
-///
-/// The inverse powers are taken as arguments, rather than the separation, so
-/// they can be computed once and shared with [`lj_virial`]. Use
-/// [`lj_inverse_powers`] to obtain them from the squared separation.
+/// `U* = 4 (inv_r12 - inv_r6)`. The inputs must be consistent
+/// (`inv_r12 = inv_r6^2`); this is not checked.
 ///
 /// # Arguments
 ///
-/// * `inv_r12` - `(1/r*)¹²`, the inverse reduced separation to the 12th power.
-/// * `inv_r6` - `(1/r*)⁶`, the inverse reduced separation to the 6th power.
-///
-/// The two values must be consistent (`inv_r12 == inv_r6²`). This is not
-/// checked since it would add significant computational overhead.
+/// * `inv_r12` = `(1/r*)¹²`.
+/// * `inv_r6` = `(1/r*)⁶`.
 ///
 /// # Errors
 ///
-/// Returns `Err` if either `inv_r12` or `inv_r6` is zero, negative, infinite,
-/// or `NaN`.
+/// Returns `Err` if either input is not positive and finite.
 ///
 /// # References
 ///
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From
 ///   Algorithms to Applications* (2nd ed.), Eq. (3.2.10), p. 41. Academic Press.
 pub fn lj_potential(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
-    check_inverse_powers(inv_r12, inv_r6)?;
+    check_even_inverse_powers(inv_r12, inv_r6)?;
     Ok(4.0 * (inv_r12 - inv_r6))
 }
 
-/// Computes the Lennard-Jones pair virial from precomputed inverse powers of
-/// the reduced separation.
+/// Lennard-Jones pair virial from precomputed inverse powers.
 ///
-/// The pair virial is `w = r·f = −r dU/dr`, where `f` is the force along the
-/// separation. Differentiating `U*(r*) = 4 (r*⁻¹² − r*⁻⁶)` and multiplying by
-/// `−r*` gives
-///
-/// ```text
-/// w(r*) = 48 (1/r*)¹² − 24 (1/r*)⁶ = 24 [ 2 (1/r*)¹² − (1/r*)⁶ ]
-/// ```
-///
-/// in units of `ε`. It is positive when the pair repels, negative when it
-/// attracts, and zero at the energy minimum `r* = 2^(1/6)`.
-///
-/// The total virial `W = Σ_{i<j} w_ij` (each unique pair counted once) gives
-/// the pressure through `P V = N T + W/3` in reduced units.
+/// `w* = -r* dU*/dr* = 24 (2 inv_r12 - inv_r6)`. It is positive for
+/// repulsive interactions and negative for attractive ones. Summing unique
+/// pair virials gives `PV = NT + W/3` in reduced units.
 ///
 /// # Arguments
 ///
-/// * `inv_r12` - `(1/r*)¹²`, the inverse reduced separation to the 12th power.
-/// * `inv_r6` - `(1/r*)⁶`, the inverse reduced separation to the 6th power.
+/// * `inv_r12` = `(1/r*)^12`.
+/// * `inv_r6` = `(1/r*)^6`.
 ///
-/// The two values must be consistent (`inv_r12 == inv_r6²`). This is not
-/// checked.
+/// The inputs must be consistent (`inv_r12 = inv_r6²`); this is not checked.
 ///
 /// # Errors
 ///
-/// Returns `Err` if either `inv_r12` or `inv_r6` is zero, negative, infinite,
-/// or `NaN`.
+/// Returns `Err` if either input is not positive and finite.
+///
+/// # References
+///
+/// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From
+///   Algorithms to Applications* (2nd ed.), Eq. (3.4), p. 52. Academic Press.
 pub fn lj_virial(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
-    check_inverse_powers(inv_r12, inv_r6)?;
-    Ok(24.0 * (2.0 * inv_r12 - inv_r6))
+    check_even_inverse_powers(inv_r12, inv_r6)?;
+    Ok(24.0 * (2.0 * inv_r12 - inv_r6)) // Lennard-Jones pair virial defined as the derivate of the lennard jones potential multiplied with the pair particle distance.
 }
 
-/// Computes `((1/r*)¹², (1/r*)⁶)` from the squared reduced separation
-/// `dr2 = (r*)²`.
+/// Computes `(inv_r12, inv_r6)` from squared reduced separation `dr2`.
 ///
-/// Only even powers of `r*` appear in the Lennard-Jones energy and virial, so
-/// working from `r*²` avoids a `sqrt`. The returned tuple is in the same order
-/// as the arguments of [`lj_potential`] and [`lj_virial`], so it can be passed
-/// straight through.
+/// Uses only powers of `dr2`, avoiding a square root. The tuple order matches
+/// the arguments of [`lj_potential`] and [`lj_virial`].
 ///
 /// # Arguments
 ///
-/// * `dr2` - Squared separation in units of `σ²`, i.e. `(r/σ)²`.
+/// * `dr2` - Squared reduced separation, `(r/σ)²`.
 ///
 /// # Errors
 ///
-/// Returns `Err` if `dr2` is zero, negative, infinite, or `NaN`.
-///
-/// Also returns `Err` if the powers would overflow or underflow `f64`, which
-/// happens only far outside any physical configuration (roughly `dr2 < 1e-51`
-/// or `dr2 > 1e53`). On `Ok`, both values are positive and finite, so
-/// [`lj_potential`] and [`lj_virial`] cannot fail on them.
-///
+/// Returns `Err` if `dr2` is not positive and finite, or if either result
+/// overflows or underflows. On success, both results are positive and finite.
 pub fn lj_inverse_powers(dr2: f64) -> Result<(f64, f64), &'static str> {
     if !(dr2 > 0.0 && dr2.is_finite()) {
         return Err("squared separation must be positive and finite");
@@ -117,7 +86,7 @@ pub fn lj_inverse_powers(dr2: f64) -> Result<(f64, f64), &'static str> {
     let inv_r6 = (1.0 / dr2).powi(3);
     let inv_r12 = inv_r6 * inv_r6;
 
-    check_inverse_powers(inv_r12, inv_r6).map_err(|_| {
+    check_even_inverse_powers(inv_r12, inv_r6).map_err(|_| {
         "squared separation is out of range: its inverse powers overflow or underflow"
     })?;
 

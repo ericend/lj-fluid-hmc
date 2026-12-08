@@ -14,7 +14,7 @@ pub enum SimMethod {
     /// Metropolis Monte Carlo with single-particle displacement moves.
     Mc,
     /// Hybrid Monte Carlo (Verlet-integrated trajectories with Metropolis acceptance).
-    Hmc,
+    Hmc, // Currently not implemented
 }
 
 /// Simulation parameters in reduced Lennard-Jones units.
@@ -82,8 +82,7 @@ impl SimulationResult {
     /// Raw native-endian `float64` buffer for zero-overhead transfer to NumPy.
     #[getter]
     fn trajectory_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        let mut bytes =
-            Vec::with_capacity(self.trajectory_flat.len() * std::mem::size_of::<f64>());
+        let mut bytes = Vec::with_capacity(self.trajectory_flat.len() * std::mem::size_of::<f64>());
         for &val in &self.trajectory_flat {
             bytes.extend_from_slice(&val.to_ne_bytes());
         }
@@ -93,10 +92,7 @@ impl SimulationResult {
     fn __repr__(&self) -> String {
         format!(
             "SimulationResult(n_particles={}, frames={}, acceptance_ratio={:.4}, step_size={:.4})",
-            self.n_particles,
-            self.n_frames,
-            self.acceptance_ratio,
-            self.step_size,
+            self.n_particles, self.n_frames, self.acceptance_ratio, self.step_size,
         )
     }
 }
@@ -127,18 +123,14 @@ impl SimulationResult {
 /// Returns
 /// -------
 /// SimulationResult
-///     Final positions, sampled potential energies and virials, acceptance
-///     ratio, and the final ``max_disp`` and ``step_size``.
+///     Sampled trajectory, potential energies, virials, acceptance ratio,
+///     and final ``max_disp`` and ``step_size``.
 ///
 /// Raises
 /// ------
 /// ValueError
 ///     If the MC or HMC routine rejects the inputs or fails.
 ///
-/// Examples
-/// --------
-/// >>> res = run_simulation(SimMethod.Mc, start_positions, params)
-/// >>> res = run_simulation(SimMethod.Hmc, res.positions, params, shifted=True)
 #[pyfunction]
 #[pyo3(signature = (
     method,

@@ -15,7 +15,9 @@ def get_latest_experiment(data_dir: Path) -> Path:
     """Return the most recently modified experiment HDF5 file in ``data_dir``."""
     files = sorted(data_dir.glob("experiment*.hdf5"), key=lambda p: p.stat().st_mtime)
     if not files:
-        raise FileNotFoundError(f"No experiment HDF5 files found in {data_dir}")
+        raise FileNotFoundError(
+            f"No experiment HDF5 files found in {data_dir}. Did you name it something else?"
+        )
     return files[-1]
 
 

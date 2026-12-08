@@ -2,7 +2,7 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-/// Wrap a coordinate vector `r` back into the primary cubic simulation cell `[0, box_length)`.
+/// Wrap a coordinate vector `r` back into the cubic simulation cell `[0, box_length)`.
 #[pyfunction]
 #[pyo3(signature = (r, box_length))]
 pub fn wrap_pbc(r: [f64; 3], box_length: f64) -> PyResult<[f64; 3]> {
@@ -21,23 +21,22 @@ pub fn wrap_pbc(r: [f64; 3], box_length: f64) -> PyResult<[f64; 3]> {
 /// minimum image convention.
 ///
 /// **All quantities are in reduced units**: positions and `box_len` are
-/// multiples of σ, so the result is `r*²` directly and can be passed straight
-/// to [`lennard_jones`].
+/// multiples of sigma, so the result is `r^2`.
 ///
-/// Each component of the separation `Δ = a − b` is wrapped to the nearest
+/// Each component of the separation `delta = a - b` is wrapped to the nearest
 /// periodic image:
 ///
 /// ```text
-/// Δ ← Δ − L · round(Δ / L)
+/// delta <- delta - L · round(delta / L)
 /// ```
 ///
-/// so every component lies in `[−L/2, L/2]`. Positions may lie outside the
+/// so every component lies in `[-L/2, L/2]`. Positions may lie outside the
 /// box, since wrapping handles any number of box lengths.
 ///
 /// # Arguments
 ///
-/// * `a`, `b` - Particle `a` and ``b`` positions `[x, y, z]`, in units of σ.
-/// * `box_len` - Side length of the cubic box, in units of σ.
+/// * `a`, `b` - Particle `a` and `b` positions `[x, y, z]`, in units of sigma.
+/// * `box_len` - Side length of the cubic box, in units of sigma.
 ///
 /// # Panics
 ///
@@ -48,7 +47,7 @@ pub fn interatomic_distance_sq(a: [f64; 3], b: [f64; 3], box_len: f64) -> f64 {
         "box_len must be positive and finite, got {box_len}"
     );
 
-    let inv_box = 1.0 / box_len;
+    let inv_box = 1.0 / box_len; // TODO: Move this outside the function, there is no need to recalculate this for each iter.
 
     let mut dx = a[0] - b[0];
     let mut dy = a[1] - b[1];
@@ -69,7 +68,7 @@ mod tests {
     // ------------- Tests for wrap_pbc --------------------
 
     #[test]
-    fn test_wrap_pbc() {
+    fn test_wrap_pbc_wraps_positive_and_negative_coordinates() {
         let r = [11.5, -2.5, 0.0];
         let res = wrap_pbc(r, 10.0).unwrap();
         assert!((res[0] - 1.5).abs() < 1e-12);
@@ -85,8 +84,8 @@ mod tests {
     }
 
     #[test]
-    fn no_wrapping_within_half_box() {
-        // 3-4-5 triangle: r² = 25
+    fn uses_direct_differences_when_components_are_within_half_box() {
+        // 3-4-5 triangle: r^2 = 25
         let r2 = interatomic_distance_sq([0.0; 3], [3.0, 4.0, 0.0], 100.0);
         assert!(close(r2, 25.0));
     }
@@ -94,11 +93,11 @@ mod tests {
     #[test]
     fn wraps_across_boundary() {
         let r2 = interatomic_distance_sq([0.1, 0.0, 0.0], [9.9, 0.0, 0.0], 10.0);
-        assert!(close(r2, 0.04)); // not 9.8² = 96.04
+        assert!(close(r2, 0.04)); // not 9.8^2 = 96.04
     }
 
     #[test]
-    fn wraps_in_every_axis() {
+    fn minimum_image_applies_boundary_correction_on_all_axes() {
         let r2 = interatomic_distance_sq([0.1; 3], [9.9; 3], 10.0);
         assert!(close(r2, 3.0 * 0.2 * 0.2));
     }
@@ -111,7 +110,7 @@ mod tests {
     }
 
     #[test]
-    fn is_symmetric() {
+    fn periodic_squared_distance_is_symmetric() {
         let a = [0.3, 7.2, 9.9];
         let b = [8.8, 1.1, 0.4];
         assert!(close(
@@ -121,14 +120,14 @@ mod tests {
     }
 
     #[test]
-    fn half_box_diagonal_is_the_maximum() {
+    fn opposite_box_corners_have_maximum_squared_distance() {
         // Max minimum-image distance is √3·L/2, so r² = 3·(L/2)² = 75
         let r2 = interatomic_distance_sq([0.0; 3], [5.0; 3], 10.0);
         assert!(close(r2, 75.0));
     }
 
     #[test]
-    fn never_exceeds_half_box_diagonal_for_scattered_points() {
+    fn sampled_pairs_stay_within_half_box_diagonal() {
         let l = 10.0;
         let max = 3.0 * (l / 2.0) * (l / 2.0);
         let pts = [

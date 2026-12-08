@@ -4,13 +4,16 @@ use super::pressure::tail_pressure;
 use crate::geometry::interatomic_distance_sq;
 use crate::interactions::{lj_inverse_powers, lj_potential, lj_virial};
 
-/// Default cutoff in units of σ.
+/// Default cutoff in units of sigma.
 pub const DEFAULT_CUTOFF: f64 = 2.5;
 
-/// How the pair potential is treated at the cutoff radius. The two options
-/// are independent and can be combined.
+/// Pair-potential cutoff handling options at separation `r_c`.
+/// Standard practice for MC is to use `TAIL_CORRECTED` since MC does not rely upon forces whic
+/// eliminates the discontinuity-problem.
 ///
-/// The default is plain truncation (`U(r) = 0` for `r > r_c`).
+/// The two flags are orthogonal: `shifted` modifies the potential inside
+/// `r <= r_c` to eliminate energy jumps, while `tail_correction` adds the
+/// analytical mean-field contribution from `r > r_c`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CutoffOptions {
     /// Shift the potential so `U(r_c) = 0`, removing the energy discontinuity.
@@ -24,18 +27,37 @@ pub struct CutoffOptions {
 }
 
 impl CutoffOptions {
+    /// Plain spherical truncation: `U(r) = 0` for `r > r_c` with no shift or tail
+    /// correction. Leaves a step jump `-u(r_c)` at the cutoff (suitable for MC,
+    /// not MD/HMC).
     pub const TRUNCATED: Self = Self {
         shifted: false,
         tail_correction: false,
     };
+
+    /// Truncated and shifted so `U(r_c) = 0` (`u_tr_sh(r) = u(r) - u(r_c)` for
+    /// `r <= r_c`). Removes the energy discontinuity and impulsive forces at
+    /// `r_c` (standard for MD/HMC).
     pub const SHIFTED: Self = Self {
         shifted: true,
         tail_correction: false,
     };
+
+    /// Plain truncation plus isotropic (`g(r) = 1`) long-range tail corrections
+    /// for `r > r_c` added to both energy and virial (standard for MC equations
+    /// of state).
     pub const TAIL_CORRECTED: Self = Self {
         shifted: false,
         tail_correction: true,
     };
+
+    /// Truncated and shifted inside `r_c` with analytical long-range tail
+    /// corrections added for `r > r_c`. Note: does not undo the `-u(r_c)` shift
+    /// for pairs inside `r_c`. (Standard for HMC and MD)
+    ///
+    /// # References
+    /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From
+    ///   Algorithms to Applications* (2nd ed.), Eq. (3.2.9), p. 39. Academic Press.
     pub const SHIFTED_TAIL_CORRECTED: Self = Self {
         shifted: true,
         tail_correction: true,
@@ -51,12 +73,6 @@ impl CutoffOptions {
 /// ```
 ///
 /// Multiplying by `N` gives the total system tail correction `(8/3) π N ρ [...]`.
-///
-/// # Note on Shifted Potentials
-///
-/// While this integral depends only on the pair potential for `r > r_c`, tail
-/// corrections are normally applied only to **unshifted** truncated potentials
-/// (see [`CutoffOptions::TAIL_CORRECTED`]), not shifted potentials.
 ///
 /// # References
 ///
@@ -89,12 +105,12 @@ impl Energetics {
 /// computed in one pass over all unique pairs.
 ///
 /// Each pair is evaluated once with the minimum image convention. The same
-/// pairs and cutoff feed both results, so they cannot drift out of sync.
+/// pairs and cutoff feed both results.
 ///
 /// * **Energy:** each pair energy is split evenly between the two particles,
 ///   so the sum of `particle_energies` is the total pair energy.
 /// * **Virial:** the pair virial `w = −r dU/dr` is summed once per pair, with
-///   no split. Together with the kinetic temperature it gives the pressure
+///   no split. Together with the kinetic temperature it gives the system pressure
 ///   (see [`super::pressure::pressure`]).
 ///
 /// # Arguments
@@ -112,7 +128,7 @@ impl Energetics {
 /// in `(0, box_len / 2]` (minimum image breaks down beyond that), or if a pair
 /// separation is zero, `NaN`, or so small that its inverse powers overflow
 /// (propagated from `lj_inverse_powers`).
-pub fn particle_potential_and_virial(
+pub fn lj_particle_potential_and_virial(
     positions: &[[f64; 3]],
     box_len: f64,
     cutoff_radius: Option<f64>,
@@ -140,8 +156,10 @@ pub fn particle_potential_and_virial(
     let mut virial = 0.0;
 
     for i in 0..n {
+        // Hold particle i fixed
         for j in (i + 1)..n {
-            let dr2 = interatomic_distance_sq(positions[i], positions[j], box_len);
+            // iterate over all other particles
+            let dr2 = interatomic_distance_sq(positions[i], positions[j], box_len); // calc. distance to current particle pair ij
             if dr2 > r_c2 {
                 continue; // simple truncation
             }
@@ -160,7 +178,7 @@ pub fn particle_potential_and_virial(
     if options.tail_correction && n > 0 {
         // apply tail corrections for both energy and pressure.
         let volume = box_len.powi(3);
-        let rho = (n as f64) / volume;
+        let rho = (n as f64) / volume; // number density
 
         let u_tail = tail_energy_per_particle(rho, r_c);
         for e in &mut energies {
@@ -177,27 +195,26 @@ pub fn particle_potential_and_virial(
     })
 }
 
-/// Interaction energy of particle `i` at candidate position `pos_i` with all
-/// other particles in `positions`, in reduced units (`ε`).
+/// Interaction energy of particle i at candidate position pos_i with all other particles held at their current positions.
 ///
 /// Evaluates `u_i = Σ_{j ≠ i} u(r_ij)` under the minimum image convention,
 /// ignoring `positions[i]` in favor of `pos_i` so trial displacements in Monte
-/// Carlo moves can be scored without mutating the configuration first.
+/// Carlo moves can be scored without mutating the configuration.
 ///
 /// * **No pair split:** returns the full interaction energy of particle `i`
-///   (`2 × particle_energies[i]` from [`particle_potential_and_virial`]), so
+///   (`2 × particle_energies[i]` from [`lj_particle_potential_and_virial`]), so
 ///   `u_i(pos_new) − u_i(pos_old)` gives the exact change in total system
 ///   potential energy.
-/// * **Tail corrections:** `options.tail_correction` is intentionally ignored
-///   because the isotropic tail energy depends only on density and cancels out
-///   of constant-`N`, constant-`V` single-particle energy differences.
+/// * **Tail corrections:** `options.tail_correction` is ignored
+///   because the tail energy depends only on density and cancels out
+///   of constant-`N`,-`V` single-particle energy differences.
 ///
 /// # Arguments
 ///
 /// * `positions` - Current particle positions `[x, y, z]`, in units of σ.
 /// * `i` - Index of the target particle in `positions` (excluded from the pair sum).
 /// * `pos_i` - Position `[x, y, z]` at which to evaluate particle `i`, in units of σ.
-/// * `box_len` - Side length of the cubic box, in units of σ.
+/// * `box_len` - Side length of the simulation box, in units of σ.
 /// * `cutoff_radius` - Cutoff in units of σ. `None` selects [`DEFAULT_CUTOFF`] (2.5).
 /// * `options` - Cutoff handling flags, see [`CutoffOptions`] (`shifted` is applied;
 ///   `tail_correction` is ignored).
@@ -208,6 +225,7 @@ pub fn particle_potential_and_virial(
 /// not in `(0, box_len / 2]`, if `i >= positions.len()`, or if a pair separation
 /// with `pos_i` is zero, `NaN`, or so small that its inverse powers overflow
 /// (propagated from `lj_inverse_powers`).
+///
 pub fn particle_i_energy(
     positions: &[[f64; 3]],
     i: usize,
@@ -227,6 +245,8 @@ pub fn particle_i_energy(
         return Err("particle index out of range");
     }
     let r_c2 = r_c * r_c;
+    // TODO: move the squaring outside of the functions (all functions),
+    // we are using r_c^2 and r^2 far more often than sqrt(r_c^2) so it would pay off to do the squaring ONCE outside loops.
 
     let u_shift = if options.shifted {
         let (inv_rc12, inv_rc6) = lj_inverse_powers(r_c2)?;
@@ -264,14 +284,14 @@ mod tests {
 
     /// Truncated per-particle energies in the standard test box.
     fn trunc_energies(pos: &[[f64; 3]], rc: Option<f64>) -> Vec<f64> {
-        particle_potential_and_virial(pos, BOX, rc, CutoffOptions::TRUNCATED)
+        lj_particle_potential_and_virial(pos, BOX, rc, CutoffOptions::TRUNCATED)
             .unwrap()
             .particle_energies
     }
 
     /// Full Energetics result in the standard test box.
     fn full(pos: &[[f64; 3]], rc: Option<f64>, o: CutoffOptions) -> Energetics {
-        particle_potential_and_virial(pos, BOX, rc, o).unwrap()
+        lj_particle_potential_and_virial(pos, BOX, rc, o).unwrap()
     }
 
     // ------------- Basic behaviour (truncated) --------------------
@@ -395,7 +415,7 @@ mod tests {
     fn invalid_cutoff_is_rejected() {
         let pos = [[0.0; 3], [1.5, 0.0, 0.0]];
         for rc in [0.0, -1.0, f64::NAN, f64::INFINITY, 10.0001] {
-            let r = particle_potential_and_virial(&pos, BOX, Some(rc), CutoffOptions::TRUNCATED);
+            let r = lj_particle_potential_and_virial(&pos, BOX, Some(rc), CutoffOptions::TRUNCATED);
             assert!(r.is_err(), "cutoff {rc} should be rejected");
         }
     }
@@ -404,7 +424,8 @@ mod tests {
     fn cutoff_of_exactly_half_box_is_accepted() {
         let pos = [[0.0; 3], [1.5, 0.0, 0.0]];
         assert!(
-            particle_potential_and_virial(&pos, BOX, Some(10.0), CutoffOptions::TRUNCATED).is_ok()
+            lj_particle_potential_and_virial(&pos, BOX, Some(10.0), CutoffOptions::TRUNCATED)
+                .is_ok()
         );
     }
 
@@ -412,7 +433,9 @@ mod tests {
     fn default_cutoff_larger_than_half_box_is_rejected() {
         // Half box = 2.0 < 2.5
         let pos = [[0.0; 3], [1.0, 0.0, 0.0]];
-        assert!(particle_potential_and_virial(&pos, 4.0, None, CutoffOptions::TRUNCATED).is_err());
+        assert!(
+            lj_particle_potential_and_virial(&pos, 4.0, None, CutoffOptions::TRUNCATED).is_err()
+        );
     }
 
     #[test]
@@ -420,7 +443,7 @@ mod tests {
         let configs: [&[[f64; 3]]; 3] = [&[], &[[0.0; 3]], &[[0.0; 3], [1.0; 3]]];
         for box_len in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             for pos in configs {
-                let r = particle_potential_and_virial(
+                let r = lj_particle_potential_and_virial(
                     pos,
                     box_len,
                     Some(1.0),
@@ -440,14 +463,16 @@ mod tests {
             CutoffOptions::SHIFTED,
             CutoffOptions::SHIFTED_TAIL_CORRECTED,
         ] {
-            assert!(particle_potential_and_virial(&pos, BOX, None, t).is_err());
+            assert!(lj_particle_potential_and_virial(&pos, BOX, None, t).is_err());
         }
     }
 
     #[test]
     fn nan_coordinate_is_an_error_not_a_skipped_pair() {
         let pos = [[0.0; 3], [f64::NAN, 0.0, 0.0]];
-        assert!(particle_potential_and_virial(&pos, BOX, None, CutoffOptions::TRUNCATED).is_err());
+        assert!(
+            lj_particle_potential_and_virial(&pos, BOX, None, CutoffOptions::TRUNCATED).is_err()
+        );
     }
 
     // ------------- Shifted potential --------------------
@@ -518,11 +543,11 @@ mod tests {
     fn tail_scales_linearly_with_density() {
         let pos = [[0.0; 3], [3.0, 0.0, 0.0]];
         let small =
-            particle_potential_and_virial(&pos, 20.0, Some(2.5), CutoffOptions::TAIL_CORRECTED)
+            lj_particle_potential_and_virial(&pos, 20.0, Some(2.5), CutoffOptions::TAIL_CORRECTED)
                 .unwrap()
                 .particle_energies;
         let large =
-            particle_potential_and_virial(&pos, 40.0, Some(2.5), CutoffOptions::TAIL_CORRECTED)
+            lj_particle_potential_and_virial(&pos, 40.0, Some(2.5), CutoffOptions::TAIL_CORRECTED)
                 .unwrap()
                 .particle_energies;
         assert!(approx(small[0], 8.0 * large[0]));
@@ -644,7 +669,7 @@ mod tests {
         let energy_at = |s: f64| -> f64 {
             let scaled: Vec<[f64; 3]> =
                 pos.iter().map(|p| [p[0] * s, p[1] * s, p[2] * s]).collect();
-            particle_potential_and_virial(&scaled, BOX * s, Some(2.5), CutoffOptions::TRUNCATED)
+            lj_particle_potential_and_virial(&scaled, BOX * s, Some(2.5), CutoffOptions::TRUNCATED)
                 .unwrap()
                 .potential_energy()
         };

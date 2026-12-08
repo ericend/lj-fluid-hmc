@@ -1,16 +1,13 @@
-/// Computes the kinetic energy `0.5 m |v|²` of a single particle.
+/// Computes the kinetic energy of a single particle.
 ///
 /// ```text
 /// K = 0.5 m (vx² + vy² + vz²)
 /// ```
 ///
-/// In reduced units, `v` is in units of `√(ε/m₀)` and `m` in units of a
-/// reference mass `m₀`, so the result is in units of `ε`.
-///
 /// # Arguments
 ///
 /// * `v` - Velocity vector `[vx, vy, vz]`.
-/// * `m` - Particle mass.
+/// * `m` - mass.
 ///
 /// # Errors
 ///

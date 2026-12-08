@@ -63,10 +63,14 @@ def _draw_box(ax: Axes3D, length: float) -> None:
 
     Notes
     -----
-    Two of the 8 corners are joined by an edge exactly when their
-    coordinates differ in one component. The line color is taken from
+    Alg:
+    - Find the cube's corners.
+    - Draw an edge between each pair that differs in exactly one coordinate.
+
+    The line color is taken from
     ``rcParams["axes.edgecolor"]``, so it follows the active style.
     """
+
     corners = np.array(list(product((0.0, length), repeat=3)))
     for i, a in enumerate(corners):
         for b in corners[i + 1 :]:
@@ -82,7 +86,7 @@ def plot_positions_3d(
     positions: NDArray[np.float64],
     box_length: float,
     title: str | None = None,
-    axis_label: str = "reduced units",
+    axis_label: str = r"$\sigma$",
     ax: Axes3D | None = None,
     elev: float = 20.0,
     azim: float = -55.0,
@@ -98,16 +102,15 @@ def plot_positions_3d(
     Parameters
     ----------
     positions : ndarray of float64, shape (N, 3)
-        Cartesian particle coordinates. They may lie outside the box.
+        Cartesian particle coordinates.
     box_length : float
         Edge length ``L`` of the cubic simulation box, in the same units as
         ``positions``.
     title : str or None, optional
-        Axes title. No title is drawn if ``None`` (default), which is usual
-        when the LaTeX caption describes the figure.
+        Axes title. No title is drawn if ``None`` (default).
     axis_label : str, optional
         Unit text appended to the axis labels, e.g. ``"reduced units"``
-        (default) or ``r"$\sigma$"``.
+         or ``r"$\sigma$"`` (default).
     ax : Axes3D or None, optional
         Existing 3D axes to draw on. A new figure with a single 3D axes is
         created if ``None`` (default).
@@ -172,10 +175,13 @@ def plot_positions_3d(
         else:
             fig = cast(Figure, ax.get_figure())
 
-        wrapped = positions % box_length
+        wrapped = (
+            positions % box_length
+        )  # Strictly speaking not needed for a run visualisations since the MC-code handles this already,
+        # but keeps the functionc more general so i keep it.
         ax.scatter(
             *wrapped.T, s=14, color="C0", edgecolors="white", linewidths=0.3, alpha=0.9
-        )
+        )  # * unpacks coordinates and .T transposes
         _draw_box(ax, box_length)
 
         ticks = [0, box_length / 2, box_length]
@@ -191,7 +197,7 @@ def plot_positions_3d(
             zlabel=f"$z$ ({axis_label})",
         )
         for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
-            axis.set_major_formatter("{x:.1f}")
+            axis.set_major_formatter("{x:.1f}")  # format axis label
             # axis.set_pane_color((1, 1, 1, 0))
         ax.set_box_aspect((1, 1, 1))
 
