@@ -1,10 +1,7 @@
 from datetime import datetime
 from pathlib import Path
 
-import lj_sim as sim
-import modules.experiments as experiment
-from modules.system_init import lattice
-from modules.system_init import parameters as p
+import lj_sim as lj
 
 # region: paths
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,8 +12,8 @@ for folder in (DATA_DIR, PLOTS_DIR):
     folder.mkdir(parents=True, exist_ok=True)
 
 # endregion
-method = sim.SimMethod.Mc  # Regular Monte Carlo method
-input = p.SIInput(
+method = lj.SimMethod.Mc  # Regular Monte Carlo method
+inputs = lj.SIInput(
     temperature=30,
     tune_mc=True,
     n_particles=500,
@@ -25,17 +22,17 @@ input = p.SIInput(
     seed=42,
     n_sample=1,
 )
-params = p.SimulationParameters(input)
-start_pos = lattice.fcc(params)
+params = lj.SimulationParameters(inputs)
+start_pos = lj.fcc(params)
 
-filepath, run_000 = experiment.create_experiment(
+exp = lj.Experiment.create(
     DATA_DIR / "experiment.hdf5",
     params,
     start_pos,
     timestamp=True,
 )
 
-results = sim.run_simulation(
+results = lj.run_simulation(
     method=method,
     positions=start_pos,
     params=params,
@@ -43,9 +40,8 @@ results = sim.run_simulation(
     tail_correction=True,
     progress=True,
 )
-experiment.save_results(
-    filepath,
-    run_id=run_000,
+exp.save(
+    run_id="run_000",
     method=method,
     results=results,
 )

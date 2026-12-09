@@ -6,7 +6,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 if TYPE_CHECKING:
-    from modules.system_init.parameters import SimulationParameters
+    from .parameters import SimulationParameters
 
 # The 4 atoms of one cubic FCC cell (fractional coordinates): one at the
 # corner and one at the centre of each of three faces.

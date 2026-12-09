@@ -4,8 +4,9 @@
 ````
 
 - **Active Python Package:** `lj_sim` (compiled from `engine/Cargo.toml` via Maturin as `lj_sim._core`)
-- **HDF5 File Schema Version:** `4` (`FILE_SCHEMA_VERSION = 4` in `modules/experiments.py`)
-- **Parameters Schema Version:** `2` (`PARAMETERS_SCHEMA_VERSION = 2` in `modules/system_init/parameters.py`)
+- **HDF5 File Schema Version:** `4` (`FILE_SCHEMA_VERSION = 4` in `lj_sim/experiments.py`)
+- **Parameters Schema Version:** `2` (`PARAMETERS_SCHEMA_VERSION = 2` in `lj_sim/system/parameters.py`)
+- **Layout & Maintenance Guide:** See [STRUCTURE.md](./STRUCTURE.md) for the concise folder map and developer checklist.
 
 
 ### Legend
@@ -19,36 +20,49 @@
 ## 1. End-to-End Execution Flow
 
 ```text
-SIInput ─▶ SimulationParameters ─▶ lattice.fcc() ─▶ experiments.create_experiment() [runs/run_000]
-                                                           │
-SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
-       ├─▶ experiments.save_results() ─▶ prepare_continuation() ─▶ [runs/run_001]
-       └─▶ analyze.py ─▶ load_parameters() / read_dataset() ─▶ lj_sim.pressure() ─▶ plot_positions_3d()
+SIInput ─▶ SimulationParameters ─▶ lj.fcc() ─▶ lj.Experiment.create() / create_experiment() [runs/run_000]
+                                                          │
+SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀───┘
+       ├─▶ exp.save() / save_results() ─▶ exp.continue_with() / run_continuation() ─▶ [runs/run_001]
+       └─▶ analyze.py ─▶ lj.load_parameters() / lj.read_dataset() ─▶ lj.pressure() ─▶ analysis.*
 ```
 
-1. **Configuration (`main.py`, `modules/system_init/parameters.py`):** `main()` constructs `SIInput` in SI units and wraps it in `SimulationParameters`, which validates constraints ($N = 4n^3$, `r_cut_red < l_box_red / 2`, `max_disp_red <= l_box_red / 2`), resolves a 63-bit integer `seed` if `None`, and precomputes all dimensionless `*_red` and `*_SI` properties.
-2. **Initialization (`modules/system_init/lattice.py`):** `lattice.fcc(params)` builds an $(N, 3)$ FCC coordinate array in reduced box units $[0, L^*)$ and applies optional uniform random `jiggle`.
-3. **Experiment Creation (`modules/experiments.py`):** `experiments.create_experiment()` creates a timestamped HDF5 file (`schema_version = 4`), initializes `runs/run_000`, and persists `inputs/`, `derived/`, `metadata/`, `units/`, `provenance/`, and `positions/initial`.
-4. **Rust Kernel Execution (`lj_sim.run_simulation` $\rightarrow$ `engine/src/simulations/`):** Calling `run_simulation(SimMethod.Mc, start_positions, params)` extracts `ReducedParams` via PyO3 and dispatches to `mc::run_mc` (whereas `SimMethod.Hmc` currently dispatches to the unimplemented `hmc::run_hmc` stub). `run_mc` validates the configuration via `particle_potential_and_virial`, seeds `ChaCha8Rng`, optionally calibrates `max_disp` on a scratch clone via `tune_max_disp`, runs `n_eq` discarded equilibration sweeps, and runs `n_iter - n_eq` production sweeps using $O(N)$ `particle_i_energy` trial evaluations (`mc_move`) while sampling $O(N^2)$ `particle_potential_and_virial` and appending flattened coordinates every `n_sample` sweeps. `lj_sim.run_simulation` unpacks the raw `trajectory_bytes` buffer into a `(M, N, 3)` NumPy array on `SimulationResult.trajectory`.
-5. **HDF5 Persistence & Stage Chaining (`modules/experiments.py`):** `experiments.save_results()` writes `positions/trajectory` `(M, N, 3)`, `observables/potential_energy`, `observables/virial`, and `results` attributes (`method`, `acceptance_ratio`, `final_step_size`). For multi-stage runs, `run_continuation()` in `main.py` calls `experiments.prepare_continuation()`, which validates continuation invariants, seeds `run_001/positions/initial` from `run_000/positions/trajectory[-1]`, executes `run_simulation()`, and saves Stage 2 results.
-6. **Post-Processing (`analyze.py`, `analysis/plotting.py`):** `analyze.py` reloads `SimulationParameters` via `experiments.load_parameters()`, reads `positions/initial`, `positions/trajectory`, and `observables/virial` via `experiments.read_dataset()`, plots initial and final 3D configurations (`traj[-1]`) with `plot_positions_3d()`, and computes instantaneous reduced and SI pressures on the fly using `lj_sim.pressure()` and `params.convert_pressure_to_SI()`.
+1. **Configuration (`tests/test_runs/*.py`, `lj_sim/system/parameters.py`):** Scripts import `lj_sim as lj`, construct `lj.SIInput` in SI units, and wrap it in `lj.SimulationParameters`, which validates constraints ($N = 4n^3$, `r_cut_red < l_box_red / 2`, `max_disp_red <= l_box_red / 2`), resolves a 63-bit integer `seed` if `None`, and precomputes all dimensionless `*_red` and `*_SI` properties.
+2. **Initialization (`lj_sim/system/lattice.py`):** `lj.fcc(params)` builds an $(N, 3)$ FCC coordinate array in reduced box units $[0, L^*)$ and applies optional uniform random `jiggle`.
+3. **Experiment Creation (`lj_sim/experiments.py`):** `lj.Experiment.create()` (wrapping `create_experiment()`) creates a timestamped HDF5 file (`schema_version = 4`), initializes `runs/run_000`, and persists `inputs/`, `derived/`, `metadata/`, `units/`, `provenance/`, and `positions/initial`.
+4. **Rust Kernel Execution (`lj_sim.run_simulation` $\rightarrow$ `engine/src/simulations/`):** Calling `lj.run_simulation(lj.SimMethod.Mc, start_positions, params)` extracts `ReducedParams` via PyO3 and dispatches to `mc::run_mc` (whereas `SimMethod.Hmc` currently dispatches to the unimplemented `hmc::run_hmc` stub). `run_mc` validates the configuration via `particle_potential_and_virial`, seeds `ChaCha8Rng`, optionally calibrates `max_disp` on a scratch clone via `tune_max_disp`, runs `n_eq` discarded equilibration sweeps, and runs `n_iter - n_eq` production sweeps using $O(N)$ `particle_i_energy` trial evaluations (`mc_move`) while sampling $O(N^2)$ `particle_potential_and_virial` and appending flattened coordinates every `n_sample` sweeps. `lj_sim.run_simulation` unpacks the raw `trajectory_bytes` buffer into a `(M, N, 3)` NumPy array on `SimulationResult.trajectory`.
+5. **HDF5 Persistence & Stage Chaining (`lj_sim/experiments.py`):** `exp.save()` / `save_results()` writes `positions/trajectory` `(M, N, 3)`, `observables/potential_energy`, `observables/virial`, and `results` attributes (`method`, `acceptance_ratio`, `final_step_size`). For multi-stage runs, `exp.continue_with()` / `run_continuation()` calls `prepare_continuation()`, validates continuation invariants, seeds `run_XXX/positions/initial` from the parent stage's `positions/trajectory[-1]`, executes `run_simulation()`, and saves the stage results (rolling back an uncommitted stage group if `run_simulation()` fails).
+6. **Post-Processing (`analyze.py`, `analysis/`):** `analyze.py` selects the newest HDF5 file via `get_latest_experiment(DATA_DIR)`, loops through all `runs/*` stages, reloads `SimulationParameters` via `lj.load_parameters()`, reads `observables/potential_energy` and `observables/virial` via `lj.read_dataset()`, computes instantaneous reduced and SI pressures via `lj.pressure()` and `params.convert_pressure_to_SI()`, renders a 3D multi-stage grid (`load_final_positions()` + `plot_positions_3d()`), plots stitched energy/pressure traces (`running_mean()`), and exports a trajectory animation (`animate_chained_runs()`).
 
 ## 2. Current Codebase Hierarchy
 
-* **Root Entrypoints & Config**
-  * `main.py`
-    * `[fn] run_continuation` : Prepares a chained `run_XXX` stage from the prior run's `positions/final`, runs `run_simulation`, and persists results.
-    * `[fn] main` : Runs a two-stage NVT MC experiment (Stage 1: 500-particle FCC at 20 K; Stage 2: continuation at 90 K) and saves the initial 3D plot.
+* **Root Entrypoints, Scripts & Config**
+  * `tests/test_runs/`
+    * `chained_run.py` : Runs a 4-stage thermal-cycle NVT MC experiment (`30 K → 90 K → 200 K → 20 K`) using `import lj_sim as lj`, `Experiment`, and `plot_positions_3d`.
+    * `test1.py` : Single-stage NVT MC smoke run using `import lj_sim as lj` and `Experiment`.
   * `analyze.py`
-    * `[script] analyze.py` : Loads `run_000` and `run_001` from a hardcoded HDF5 path, plots initial/final 3D positions, and computes/plots instantaneous SI pressure vs. production sweeps.
+    * `[script] analyze.py` : Automatically picks the latest `experiment*.hdf5` in today's `results/data/<date>`, summarizes tail thermodynamics across all stages, renders a 3D comparison grid, plots stitched $U^*/N$ and $P$ series, and generates a trajectory animation.
   * `pyproject.toml`
     * Build & tool configuration: Configures `maturin` (`engine/Cargo.toml` $\rightarrow$ `lj_sim._core`), `pytest`, `pyright`, and `ruff`.
 
 * **`analysis/`**
+  * `__init__.py` : Re-exports `animate_chained_runs`, `compute_cv_per_atom`, `get_latest_experiment`, `load_final_positions`, `neighbor_counts`, `plot_positions_3d`, and `running_mean`.
+  * `loaders.py`
+    * `[fn] get_latest_experiment` : Returns the most recently modified `experiment*.hdf5` file in a directory.
+    * `[fn] load_final_positions` : Loads the final `(N, 3)` coordinates from `positions/trajectory[-1]` (with `positions/final` fallback).
   * `plotting.py`
     * `[fn] _draw_box` : Draws the 12 edges of the cubic periodic box onto a 3D Matplotlib `Axes3D`.
     * `[fn] plot_positions_3d` : Wraps coordinates into `[0, box_length)` and plots particles in 3D with `publication.mplstyle` and optional crystallographic `view` presets.
   * `publication.mplstyle` : Matplotlib style sheet applied locally inside `plot_positions_3d`.
+  * `statistics.py`
+    * `[fn] running_mean` : Computes the cumulative running average of a 1D series.
+  * `structure.py`
+    * `[fn] neighbor_counts` : Counts nearest neighbors within `r_shell` under periodic boundary conditions.
+  * `thermodynamics.py`
+    * `[fn] compute_cv_per_atom` : Computes $C_V / (N k_B)$ in NVT from reduced potential energy fluctuations.
+  * `trajectory_animation.py`
+    * `[fn] _draw_box_edges` : Draws the 12 edges of the cubic periodic box onto a 3D Matplotlib `Axes3D`.
+    * `[fn] animate_chained_runs` : Renders a side-by-side 3D coordination animation and live potential-energy trace across chained runs.
 
 * **`engine/`**
   * `Cargo.toml` : Rust crate manifest (`lj-kernel`) building `_core` (`cdylib`, `rlib`) with `pyo3`, `rand`, and `rand_chacha`.
@@ -100,37 +114,20 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
       * `hmc.rs`
         * `[stub] run_hmc` : Unimplemented HMC runner returning `Err("HMC simulation is not yet implemented")`.
 
-* **`lj_hmc/`** *(legacy/stale artifact directory; active builds target `lj_sim/`)*
-  * `_core.pyi` : Type stub file still targeted by `tools/gen_stubs.py` (`OUTPUT_PATH`), holding docstrings introspected from `lj_sim._core`.
-
-* **`lj_sim/`** *(active Python package for the compiled Rust extension)*
-  * `__init__.py` : Wraps `_core.run_simulation` to unpack `trajectory_bytes` into a `(M, N, 3)` NumPy `NDArray[np.float64]` on `[class] SimulationResult`, and re-exports `SimMethod` and `pressure`.
-  * `_core.pyi` : Type stubs for `lj_sim._core`.
-
-* **`modules/`**
-  * `analytics/`
-    * `__init__.py` : Re-exports `animate_chained_runs`, `compute_cv_per_atom`, `get_latest_experiment`, `load_final_positions`, `neighbor_counts`, and `running_mean`.
-    * `loaders.py`
-      * `[fn] get_latest_experiment` : Returns the most recently modified `experiment*.hdf5` file in a directory.
-      * `[fn] load_final_positions` : Loads the final `(N, 3)` coordinates from `positions/trajectory[-1]` (with `positions/final` fallback).
-    * `plotting.py`
-      * `[fn] _draw_box_edges` : Draws the 12 edges of a cubic periodic box onto a 3D Matplotlib `Axes3D`.
-      * `[fn] animate_chained_runs` : Renders a side-by-side 3D coordination animation and live potential-energy trace across chained runs.
-    * `statistics.py`
-      * `[fn] running_mean` : Computes the cumulative running average of a 1D series.
-    * `structure.py`
-      * `[fn] neighbor_counts` : Counts nearest neighbors within `r_shell` under periodic boundary conditions.
-    * `thermodynamics.py`
-      * `[fn] compute_cv_per_atom` : Computes $C_V / (N k_B)$ in NVT from reduced potential energy fluctuations.
+* **`lj_sim/`** *(active Python simulation package)*
+  * `__init__.py` : Wraps `_core.run_simulation` to unpack `trajectory_bytes` into a `(M, N, 3)` NumPy `NDArray[np.float64]` on `[class] SimulationResult`, re-exports `SimMethod` and `pressure`, and lazily exposes `system`, `experiments`, `Experiment`, `SIInput`, `SimulationParameters`, `fcc`, and experiment helpers via `__getattr__` + `if TYPE_CHECKING:`.
+  * `_core.pyi` : Typed stub with Rust docstrings for `lj_sim._core` (generated by `tools/gen_stubs.py`).
   * `experiments.py`
-      * `[fn] _git` / `[fn] _write_with_units` / `[fn] _read_values` / `[fn] _format_run_id` / `[fn] _resolve_run_group` / `[fn] _init_stage_group` : Internal git metadata, unit-attribute, and HDF5 stage-group helpers.
-      * `[fn] _write_parameters` / `[fn] _write_provenance` / `[fn] _write_dataset` : Internal helpers that write parameter groups, runtime/git provenance, and datasets to an HDF5 group.
-      * `[fn] create_experiment` : Creates a new schema-v3 HDF5 file and initializes `runs/run_000`.
-      * `[fn] prepare_continuation` : Validates continuation invariants against a parent stage and initializes the next `runs/run_XXX` from `positions/final`.
-      * `[fn] save_results` : Writes `positions/final`, `observables/potential_energy`, `observables/virial`, and `results` attributes.
-      * `[fn] list_runs` / `[fn] load_parameters` / `[fn] read_dataset` : Read utilities for enumerating stages, rebuilding/verifying `SimulationParameters`, and loading datasets.
-  * `system_init/`
-    * `__init__.py` : Empty package marker.
+    * `[fn] _git` / `[fn] _write_with_units` / `[fn] _read_values` / `[fn] _format_run_id` / `[fn] _resolve_run_group` / `[fn] _init_stage_group` : Internal git metadata, unit-attribute, and HDF5 stage-group helpers.
+    * `[fn] _write_parameters` / `[fn] _write_provenance` / `[fn] _write_dataset` : Internal helpers that write parameter groups, runtime/git provenance, and datasets to an HDF5 group.
+    * `[fn] create_experiment` : Creates a new schema-v4 HDF5 file and initializes `runs/run_000`.
+    * `[fn] prepare_continuation` : Validates continuation invariants against a parent stage and initializes the next `runs/run_XXX` from `positions/trajectory[-1]` (with `positions/final` fallback).
+    * `[fn] save_results` : Writes `positions/trajectory`, `observables/potential_energy`, `observables/virial`, and `results` attributes.
+    * `[fn] list_runs` / `[fn] load_parameters` / `[fn] read_dataset` : Read utilities for enumerating stages, rebuilding/verifying `SimulationParameters`, and loading datasets.
+    * `[fn] run_continuation` : Prepares, executes, and saves a continuation stage (rolling back an uncommitted stage group on failure).
+    * `[class] Experiment` : Thin stateful handle around an experiment HDF5 path (`create`, `open`, `runs`, `latest_run`, `initial_positions`, `save`, `prepare_continuation`, `continue_with`, `load_parameters`, `read_dataset`).
+  * `system/`
+    * `__init__.py` : Re-exports `SIInput`, `SimulationParameters`, and `fcc`.
     * `lattice.py`
       * `[fn] fcc` : Generates an $(N, 3)$ FCC lattice in `[0, l_box_red)` with optional uniform random `jiggle`.
     * `parameters.py`
@@ -141,7 +138,7 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
 
 * **`tools/`**
   * `gen_stubs.py`
-    * `[fn] _format_docstring` / `[fn] _emit_class` / `[fn] _emit_function` / `[fn] generate_stubs` : Introspects `lj_sim._core` via `inspect` and writes `.pyi` stubs to `lj_hmc/_core.pyi`.
+    * `[fn] _format_docstring` / `[fn] _validate_override_signature` / `[fn] _emit_class` / `[fn] _emit_function` / `[fn] _build_imports` / `[fn] render_stubs` / `[fn] main` : Introspects `lj_sim._core`, validates `FUNCTION_SIGNATURES`, writes `lj_sim/_core.pyi`, and supports `--check` verification.
 
 ## 3. Planned (Roadmap & To-Do)
 
@@ -171,13 +168,13 @@ SimulationResult ◀─ Rust PyO3 _core::run_simulation() ◀────┘
     - HMC
 - **Front End & Tooling**
   - Workflow & Orchestration
-    - [ ] [fn] fix_step_size_units_attr : Write "sigma" for SimMethod.Mc and "tau" for SimMethod.Hmc in experiments.save_results (currently hardcoded to "tau").
-    - `modules/analytics/`
+    - [x] `fix_step_size_units_attr` : Write `"sigma"` for `SimMethod.Mc` and `"tau"` for `SimMethod.Hmc` in `experiments.save_results`.
+    - `analysis/`
       - [~] Refactor `analyze.py` into reusable functions and classes (`loaders`, `plotting`, `stats`, `thermo`)
-    - `modules/system_init/parameters.py`
+    - `lj_sim/system/parameters.py`
       - [ ] `[class] ReducedInput` : Dimensionless input dataclass analogous to `SIInput`
         - [ ] Update Section 1.1 (`SimulationParameters` initialization)
-    - `modules/experiments.py`
+    - `lj_sim/experiments.py`
       - [x] Rename to `experiments.py` and flatten module
       - [x] Update docs
       - [ ] Add HDF5 compression (`lzf` / `gzip`) for `positions/trajectory` datasets

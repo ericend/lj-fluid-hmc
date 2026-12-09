@@ -9,8 +9,9 @@ import numpy as np
 from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter
 from mpl_toolkits.mplot3d import Axes3D
 
-from modules import experiments
-from modules.analytics.structure import neighbor_counts
+import lj_sim as lj
+
+from .structure import neighbor_counts
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -55,13 +56,13 @@ def animate_chained_runs(
             if "trajectory" not in pos_grp:
                 continue
 
-            params = experiments.load_parameters(filepath, run_id)
+            params = lj.load_parameters(filepath, run_id)
             if box_l is None:
                 box_l = params.l_box_red
 
             traj = np.asarray(pos_grp["trajectory"][::stride], dtype=np.float64)
             u_red = (
-                experiments.read_dataset(
+                lj.read_dataset(
                     filepath, name="observables/potential_energy", run_id=run_id
                 )[::stride]
                 / params.n_particles
