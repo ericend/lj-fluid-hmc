@@ -1,4 +1,4 @@
-# Hybrid Monte Carlo simulation for a Lennard-Jones fluid
+#  Monte Carlo simulation for a Lennard-Jones fluid
 **SI2530 / FSI3080 HT26 Computational Physics** | KTH | Eric Enderborg | November 2026
 
 ## Project Description
