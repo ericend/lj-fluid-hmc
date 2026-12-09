@@ -36,18 +36,13 @@ File layout
 from __future__ import annotations
 
 import math
-import platform
-import subprocess
-import sys
 from datetime import UTC, datetime
-from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
 
-from .system.lattice import fcc
 from .system.parameters import UNITS, SimulationParameters
 
 if TYPE_CHECKING:
@@ -57,17 +52,9 @@ if TYPE_CHECKING:
 
     from . import SimMethod, SimulationResult
 
-# Layout version of the HDF5 file itself (not `PARAMETERS_SCHEMA_VERSION`).
-# 2: added `<name>_units` attributes next to each value.
-# 3: hierarchical `runs/run_XXX` experiment layout with stage continuation.
-# 4: store `positions/trajectory` (M, N, 3) instead of `positions/final`.
-FILE_SCHEMA_VERSION = 4
-
 _UNITS_SUFFIX = "_units"
 _METADATA_UNITS = {"K_B": "J/K", "N_A": "1/mol"}
 TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
-
-_REPO_DIR = Path(__file__).resolve().parent.parent
 
 # Fields that must remain identical when continuing a trajectory into a new run.
 _CONTINUATION_INVARIANTS: tuple[tuple[str, str], ...] = (
@@ -77,21 +64,6 @@ _CONTINUATION_INVARIANTS: tuple[tuple[str, str], ...] = (
     ("epsilon_SI", "epsilon"),
     ("molar_mass_SI", "molar_mass"),
 )
-
-
-def _git(*args: str) -> str | None:
-    """Run a git command in the repository; None if git or the repo is missing."""
-    try:
-        result = subprocess.run(
-            ["git", *args],
-            capture_output=True,
-            text=True,
-            check=True,
-            cwd=_REPO_DIR,
-        )
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    return result.stdout.strip()
 
 
 def _write_with_units(
@@ -146,31 +118,6 @@ def _write_parameters(group: h5py.Group, params: SimulationParameters) -> None:
     group.attrs["summary"] = params.summary()
 
 
-def _write_provenance(group: h5py.Group, started: datetime | None = None) -> None:
-    """Record where and when a stage was executed, in a ``provenance`` subgroup."""
-    started = started or datetime.now(UTC)
-    commit = _git("rev-parse", "HEAD")
-    porcelain = _git(
-        "status", "--porcelain"
-    )  # porcelain outputs an easy to parse version of status
-    if commit is None or porcelain is None:
-        dirty = "unknown"
-    else:
-        dirty = "true" if porcelain else "false"
-    group.create_group("provenance").attrs.update(
-        {
-            "started_utc": started.astimezone(UTC).isoformat(),
-            "git_commit": commit or "unknown",
-            "git_dirty": dirty,
-            "python": platform.python_version(),
-            "numpy": np.__version__,
-            "h5py": package_version("h5py"),
-            "platform": platform.platform(),
-            "argv": " ".join(sys.argv),
-        }
-    )
-
-
 def _write_dataset(
     group: h5py.Group,
     name: str,
@@ -193,12 +140,10 @@ def _init_stage_group(
     initial_positions: npt.ArrayLike,
     *,
     parent_run: str,
-    started: datetime,
 ) -> None:
     stage = runs_grp.create_group(run_id)
     stage.attrs["parent_run"] = parent_run
     _write_parameters(stage, params)
-    _write_provenance(stage, started=started)
     _write_dataset(
         stage,
         "positions/initial",
@@ -212,7 +157,7 @@ def create_experiment(
     params: SimulationParameters,
     initial_positions: npt.ArrayLike,
     *,
-    timestamp: bool = False,
+    timestamp: bool = True,
 ) -> tuple[Path, str]:
     """
     Create a new HDF5 experiment file and initialize ``run_000``.
@@ -229,17 +174,9 @@ def create_experiment(
 
     run_id = _format_run_id(0)
     with h5py.File(path, "x") as f:
-        f.attrs["schema_version"] = FILE_SCHEMA_VERSION
         f.attrs["created_utc"] = now.astimezone(UTC).isoformat()
         runs_grp = f.create_group("runs")
-        _init_stage_group(
-            runs_grp,
-            run_id,
-            params,
-            initial_positions,
-            parent_run="",
-            started=now,
-        )
+        _init_stage_group(runs_grp, run_id, params, initial_positions, parent_run="")
     return path, run_id
 
 
@@ -263,7 +200,6 @@ def prepare_continuation(
             "positions come from the parent run, not a fresh lattice."
         )
 
-    now = datetime.now().astimezone()
     with h5py.File(path, "r+") as f:
         runs_grp = f["runs"]
         existing = sorted(runs_grp.keys())
@@ -305,14 +241,7 @@ def prepare_continuation(
         next_index = max(int(name.split("_")[1]) for name in existing) + 1
         new_run_id = _format_run_id(next_index)
 
-        _init_stage_group(
-            runs_grp,
-            new_run_id,
-            params,
-            positions,
-            parent_run=source_id,
-            started=now,
-        )
+        _init_stage_group(runs_grp, new_run_id, params, positions, parent_run=source_id)
 
     return new_run_id, positions
 
@@ -321,7 +250,7 @@ def save_results(
     path: str | Path,
     run_id: str,
     method: object,
-    results: Any,  # noqa: ANN401
+    results: SimulationResult,
 ) -> None:
     """
     Write trajectory, observable series, and summary metrics to ``run_id``.
@@ -394,15 +323,15 @@ def read_dataset(
 ) -> npt.NDArray[np.float64]:
     """Read dataset ``name`` from ``runs/<run_id>`` (defaults to latest run) into memory.
 
-    Available datasets inside ``runs/<run_id>/`` (``FILE_SCHEMA_VERSION = 4``):
+    Available datasets inside ``runs/<run_id>/``:
     - ``"positions/initial"``: Initial coordinates, shape ``(N, 3)``, ``float64`` [units: ``"sigma"``]
     - ``"positions/trajectory"``: Sampled production coordinates, shape ``(M, N, 3)``, ``float64`` [units: ``"sigma"``]
     - ``"observables/potential_energy"``: Potential energy series, shape ``(M,)``, ``float64`` [units: ``"epsilon"``]
     - ``"observables/virial"``: Virial series, shape ``(M,)``, ``float64`` [units: ``"epsilon"``]
 
     Note:
-        Parameters, units, provenance, and summary metrics (``inputs/``, ``derived/``,
-        ``metadata/``, ``units/``, ``provenance/``, ``results/``) are stored as HDF5
+        Parameters, units, and summary metrics (``inputs/``, ``derived/``,
+        ``metadata/``, ``units/``, ``results/``) are stored as HDF5
         group attributes rather than datasets; use :func:`load_parameters` or inspect
         ``f[f"runs/{run_id}/results"].attrs`` to read them.
 
@@ -488,17 +417,13 @@ class Experiment:
         cls,
         path: str | Path,
         params: SimulationParameters,
-        initial_positions: npt.ArrayLike | None = None,
+        initial_positions: npt.ArrayLike,
         *,
-        timestamp: bool = False,
+        timestamp: bool = True,
     ) -> Experiment:
-        """Create a new HDF5 experiment and initialize ``run_000``.
-
-        If ``initial_positions`` is omitted, positions are generated with :func:`fcc`.
-        """
-        positions = fcc(params) if initial_positions is None else initial_positions
+        """Create a new HDF5 experiment and initialize ``run_000``."""
         resolved_path, _ = create_experiment(
-            path, params, positions, timestamp=timestamp
+            path, params, initial_positions, timestamp=timestamp
         )
         return cls(resolved_path)
 
@@ -510,23 +435,56 @@ class Experiment:
             raise FileNotFoundError(f"Experiment file does not exist: {resolved}")
         return cls(resolved)
 
-    @property
-    def runs(self) -> list[str]:
-        """Sorted list of stage IDs in this experiment."""
-        return list_runs(self.path)
+    def run_MC(
+        self,
+        run_parameters: SimulationParameters | None = None,
+        chain: bool = False,
+        parent_run: str | None = None,
+        *,
+        shifted: bool = False,
+        tail_correction: bool = True,
+        progress: bool = True,
+    ) -> tuple[str, SimulationResult] | SimulationResult:
+        """Run MC in the latest stage or continue from a completed (parent) stage."""
+        from . import SimMethod, run_continuation, run_simulation
 
-    @property
-    def latest_run(self) -> str:
-        """ID of the most recent stage in this experiment."""
-        runs = self.runs
-        if not runs:
-            raise ValueError(f"No runs found in {self.path}.")
-        return runs[-1]
+        run_ids = list_runs(self.path)
+        if not run_ids:
+            raise ValueError(
+                f"No runs found in experiment: {self.path}. "
+                "Did you forget to create the experiment first?"
+            )
 
-    @property
-    def initial_positions(self) -> npt.NDArray[np.float64]:
-        """Initial coordinates stored on the first stage (``run_000``)."""
-        return self.read_dataset("positions/initial", run_id=self.runs[0])
+        run_id = parent_run if chain and parent_run is not None else run_ids[-1]
+        params = (
+            run_parameters
+            if run_parameters is not None
+            else load_parameters(self.path, run_id=run_id)
+        )
+        method = SimMethod.Mc
+
+        if chain:
+            return run_continuation(
+                self.path,
+                params,
+                method=method,
+                parent_run=run_id,
+                shifted=shifted,
+                tail_correction=tail_correction,
+                progress=progress,
+            )
+
+        positions = read_dataset(self.path, "positions/initial", run_id=run_id)
+        results = run_simulation(
+            method=method,
+            positions=positions,
+            params=params,
+            shifted=shifted,
+            tail_correction=tail_correction,
+            progress=progress,
+        )
+        save_results(self.path, run_id, method, results)
+        return results
 
     def save(
         self,
@@ -537,36 +495,6 @@ class Experiment:
         """Save simulation results for ``run_id``."""
         save_results(self.path, run_id, method, results)
 
-    def prepare_continuation(
-        self,
-        params: SimulationParameters,
-        *,
-        parent_run: str | None = None,
-    ) -> tuple[str, npt.NDArray[np.float64]]:
-        """Initialize the next ``run_XXX`` stage without running it yet."""
-        return prepare_continuation(self.path, params, parent_run=parent_run)
-
-    def continue_with(
-        self,
-        params: SimulationParameters,
-        method: SimMethod | None = None,
-        *,
-        parent_run: str | None = None,
-        shifted: bool = False,
-        tail_correction: bool = True,
-        progress: bool = True,
-    ) -> tuple[str, SimulationResult]:
-        """Prepare, run, and save a continuation stage."""
-        return run_continuation(
-            self.path,
-            params,
-            method=method,
-            parent_run=parent_run,
-            shifted=shifted,
-            tail_correction=tail_correction,
-            progress=progress,
-        )
-
     def load_parameters(self, run_id: str | None = None) -> SimulationParameters:
         """Rebuild and verify ``SimulationParameters`` for ``run_id`` (defaults to latest)."""
         return load_parameters(self.path, run_id=run_id)
@@ -576,3 +504,18 @@ class Experiment:
     ) -> npt.NDArray[np.float64]:
         """Read dataset ``name`` from ``run_id`` (defaults to latest)."""
         return read_dataset(self.path, name=name, run_id=run_id)
+
+    def print_parameters(
+        self,
+        run_id: str | None = None,
+        *,
+        save_to: str | Path | None = None,
+    ) -> str:
+        """Print parameters for a run and optionally save the report to a text file."""
+        report = self.load_parameters(run_id).summary()
+        print(report)
+
+        if save_to is not None:
+            Path(save_to).write_text(report + "\n", encoding="utf-8")
+
+        return report

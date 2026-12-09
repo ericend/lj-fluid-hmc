@@ -26,12 +26,8 @@ pub struct ReducedParams {
     pub l_box_red: f64,
     /// Reduced temperature T* = k_B T / ε.
     pub temperature_red: f64,
-    /// Integration time step (HMC only).
-    pub dt_red: f64,
     /// Interaction cutoff radius (σ).
     pub r_cut_red: f64,
-    /// Number of Verlet steps per HMC trajectory (HMC only).
-    pub verlet_steps: usize,
     /// Total number of iterations, including equilibration.
     pub n_iter: usize,
     /// Number of equilibration iterations (observables not recorded).
@@ -110,7 +106,7 @@ impl SimulationResult {
 ///     in ``SimulationResult.positions``.
 /// params : SimulationParameters
 ///     Python parameter object providing the reduced-unit fields
-///     (``l_box_red``, ``temperature_red``, ``dt_red``, ``r_cut_red``,
+///     (``l_box_red``, ``temperature_red``, ``r_cut_red``,
 ///     ``verlet_steps``, ``n_iter``, ``n_eq``, ``n_sample``, ``seed``,
 ///     ``max_disp_red``, ``tune_mc``, ``n_particles``).
 /// shifted : bool, default=False

@@ -11,7 +11,7 @@ Workflow
 --------
 1. Define the run in an `SIInput` (K, kg/m^3, m, J, kg/mol, s).
 2. Build ``params = SimulationParameters(inputs)``.
-3. Read reduced values (``params.density_red``, ``params.dt_red``, ...) in the
+3. Read reduced values (``params.density_red``, ...) in the
    simulation loop.
 4. Convert results back with the ``convert_*_to_SI`` methods.
 5. Store ``to_dict()`` and ``metadata()`` with the results; rebuild and verify
@@ -63,7 +63,6 @@ UNITS: Final[dict[str, str]] = {
     "sigma": "m",
     "epsilon": "J",
     "molar_mass": "kg/mol",
-    "dt": "s",
     "r_cut": "m",
     "max_disp": "m",
     "tune_mc": "-",
@@ -81,18 +80,13 @@ UNITS: Final[dict[str, str]] = {
     "velocity_unit_SI": "m/s",
     "l_box_SI": "m",
     "volume_SI": "m^3",
-    "trajectory_length_SI": "s",
-    "total_trajectory_time_SI": "s",
     "n_cells": "-",
     "temperature_red": "epsilon/k_B",
     "density_red": "sigma^-3",
     "l_box_red": "sigma",
     "volume_red": "sigma^3",
-    "dt_red": "tau",
     "r_cut_red": "sigma",
     "max_disp_red": "sigma",
-    "trajectory_length_red": "tau",
-    "total_trajectory_time_red": "tau",
 }
 
 # Scalar or array input; the output has the same type as the input
@@ -132,9 +126,9 @@ def _close(stored: object, current: float, rel_tol: float) -> bool:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class SIInput:
+class MCInput:
     """
-    User-editable simulation input. All physical quantities are in SI units.
+    User-editable simulation input for regular Monte Carlo mode. All physical quantities are in SI units.
 
     Parameters
     ----------
@@ -148,8 +142,6 @@ class SIInput:
         Lennard-Jones well depth, in J.
     molar_mass : float, default: 39.948e-3
         Molar mass of the substance, in kg/mol.
-    dt : float, default: 8.6e-15
-        Velocity Verlet time step, in s (about 0.004 tau for argon).
     r_cut : float, default: 8.5e-10
         Force and energy cutoff radius, in m (2.5 sigma for argon).
     max_disp : float, default: 5.1e-11
@@ -170,8 +162,6 @@ class SIInput:
         of the cubic cell edge. 0.0 gives a perfect lattice.
         A value >= 1 / (2 * sqrt(2)) is rejected because it allows
         nearest-neighbor atoms to overlap.
-    verlet_steps : int, default: 20
-        Velocity Verlet steps per HMC trajectory.
     n_iter : int, default: 10000
         Total number of simulation iterations (HMC trajectories or MC cycles).
         Note: this includes n_eq, i.e. the number of steps discarded as equilibriation steps.
@@ -191,14 +181,12 @@ class SIInput:
     sigma: float = 3.40e-10  # m
     epsilon: float = 1.654e-21  # J
     molar_mass: float = 39.948e-3  # kg/mol
-    dt: float = 8.6e-15  # s
     r_cut: float = 8.5e-10  # m
     max_disp: float = 5.1e-11  # m (0.15 sigma for argon)
     tune_mc: bool = True
     n_particles: int = 256
     lattice: str = "FCC"
     jiggle: float = 0.0
-    verlet_steps: int = 20
     n_iter: int = 10_000
     n_eq: int = 1_000
     n_sample: int = 1
@@ -211,7 +199,6 @@ class SIInput:
             self.sigma,
             self.epsilon,
             self.molar_mass,
-            self.dt,
             self.r_cut,
             self.max_disp,
         )
@@ -219,11 +206,11 @@ class SIInput:
             raise ValueError("All float parameters must be finite (no nan or inf).")
         if min(positive) <= 0:
             raise ValueError(
-                "All physical parameters, dt, r_cut, and max_disp must be positive."
+                "All physical parameters, r_cut, and max_disp must be positive."
             )
         if not isinstance(self.tune_mc, bool):
             raise TypeError(f"tune_mc must be a bool, got {self.tune_mc!r}.")
-        if min(self.n_particles, self.verlet_steps, self.n_iter, self.n_sample) < 1:
+        if min(self.n_particles, self.n_iter, self.n_sample) < 1:
             raise ValueError(
                 "n_particles, verlet_steps, n_iter, and n_sample must be >= 1."
             )
@@ -276,7 +263,6 @@ class SimulationParameters:
     # setattr, and the object must only lock after every other slot is set.
     __slots__ = (
         "_density_red",
-        "_dt_red",
         "_frozen",
         "_inputs",
         "_l_box_red",
@@ -286,19 +272,15 @@ class SimulationParameters:
         "_n_particles",
         "_r_cut_red",
         "_seed",
-        "_tau_SI",
         "_temperature_red",
-        "_velocity_unit_SI",
     )
 
-    def __init__(self, inputs: SIInput) -> None:
+    def __init__(self, inputs: MCInput) -> None:
         object.__setattr__(self, "_frozen", False)
         self._inputs = inputs
 
         # Unit scales
         self._mass_SI = inputs.molar_mass / N_A
-        self._tau_SI = inputs.sigma * math.sqrt(self._mass_SI / inputs.epsilon)
-        self._velocity_unit_SI = math.sqrt(inputs.epsilon / self._mass_SI)
 
         # Reduced state
         self._n_particles = inputs.n_particles
@@ -306,7 +288,6 @@ class SimulationParameters:
         self._density_red = self.convert_density_to_red(inputs.mass_density)
         self._temperature_red = self.convert_temp_to_red(inputs.temperature)
         self._l_box_red = (self._n_particles / self._density_red) ** (1 / 3)
-        self._dt_red = self.convert_time_to_red(inputs.dt)
         self._r_cut_red = self.convert_length_to_red(inputs.r_cut)
         self._max_disp_red = self.convert_length_to_red(inputs.max_disp)
 
@@ -363,7 +344,7 @@ class SimulationParameters:
             the unit conversions, constants or schema changed since the run.
         """
         cleaned: dict[str, Any] = {k: _to_python(v) for k, v in inputs.items()}
-        params = cls(SIInput(**cleaned))
+        params = cls(MCInput(**cleaned))
         problems: list[str] = []
 
         if derived is not None:
@@ -431,7 +412,7 @@ class SimulationParameters:
             np.random.SeedSequence(self._seed, spawn_key=(key,))
         )
 
-    def _resolved_inputs(self) -> SIInput:
+    def _resolved_inputs(self) -> MCInput:
         """The input with the seed replaced by the resolved (never None) seed."""
         return replace(self._inputs, seed=self._seed)
 
@@ -472,26 +453,19 @@ Sigma               : {self.sigma_SI:>12.4e}  [m]
 Epsilon             : {self.epsilon_SI:>12.4e}  [J]
 Molar Mass          : {self.molar_mass_SI:>12.4e}  [kg/mol]
 Mass (single atom)  : {self.mass_SI:>12.4e}  [kg]
-Time Unit (Tau)     : {self.tau_SI:>12.4e}  [s]
-Velocity Unit       : {self.velocity_unit_SI:>12.4e}  [m/s]
-Time Step           : {self.dt_SI:>12.4e}  [s]
 Cutoff              : {self.r_cut_SI:>12.4e}  [m]
 MC Max Disp.        : {self.max_disp_SI:>12.4e}  [m]
 Box Length          : {self.l_box_SI:>12.4e}  [m]
-Trajectory Length   : {self.trajectory_length_SI:>12.4e}  [s]
-Total Traj. Time    : {self.total_trajectory_time_SI:>12.4e}  [s]
+Box Volume          : {self.l_box_SI**3:>12.4e}  [m^3]
 
 [2] Reduced State Properties (Dimensionless)
 --------------------------------------------------------------------
 Temperature (T*)    : {self.temperature_red:>12.4f}  [-]
 Density (rho*)      : {self.density_red:>12.4f}  [-]
 Box Length (L*)     : {self.l_box_red:>12.4f}  [-]
-Time Step (dt*)     : {self.dt_red:>12.4f}  [-]
 Cutoff (r_cut*)     : {self.r_cut_red:>12.4f}  [-]
 MC Max Disp. (dr*)  : {self.max_disp_red:>12.4f}  [-]
 Box Volume (V*)     : {self.volume_red:>12.4f}  [-]
-Traj. Length (tau)  : {self.trajectory_length_red:>12.4f}  [-]
-Total Time (tau)    : {self.total_trajectory_time_red:>12.2f}  [-]
 
 [3] Simulation Settings
 --------------------------------------------------------------------
@@ -499,7 +473,6 @@ Lattice             : {self.lattice:>12}
 Lattice Jiggle      : {self.jiggle:>12.4f}
 Total Particles     : {self.n_particles:>12}
 Unit Cells (1D)     : {self.n_cells:>12}  (derived: N = 4n^3)
-Verlet Steps/Traj   : {self.verlet_steps:>12}
 Tune MC Step Size   : {self.tune_mc!s:>12}
 Total Iterations    : {self.n_iter:>12}
 Eq. Iterations      : {self.n_eq:>12}
@@ -535,22 +508,15 @@ Fingerprint         : {self.fingerprint[:12]:>12}
         inputs["seed"] = self._seed
         derived: dict[str, float | int] = {
             "mass_SI": self.mass_SI,
-            "tau_SI": self.tau_SI,
-            "velocity_unit_SI": self.velocity_unit_SI,
             "l_box_SI": self.l_box_SI,
             "n_cells": self.n_cells,
             "temperature_red": self.temperature_red,
             "density_red": self.density_red,
             "l_box_red": self.l_box_red,
-            "dt_red": self.dt_red,
             "r_cut_red": self.r_cut_red,
             "max_disp_red": self.max_disp_red,
             "volume_red": self.volume_red,
             "volume_SI": self.volume_SI,
-            "trajectory_length_red": self.trajectory_length_red,
-            "trajectory_length_SI": self.trajectory_length_SI,
-            "total_trajectory_time_red": self.total_trajectory_time_red,
-            "total_trajectory_time_SI": self.total_trajectory_time_SI,
         }
         return inputs, derived
 
@@ -578,10 +544,6 @@ Fingerprint         : {self.fingerprint[:12]:>12}
         return self._inputs.molar_mass
 
     @property
-    def dt_SI(self) -> float:
-        return self._inputs.dt
-
-    @property
     def r_cut_SI(self) -> float:
         return self._inputs.r_cut
 
@@ -592,14 +554,6 @@ Fingerprint         : {self.fingerprint[:12]:>12}
     @property
     def mass_SI(self) -> float:
         return self._mass_SI
-
-    @property
-    def tau_SI(self) -> float:
-        return self._tau_SI
-
-    @property
-    def velocity_unit_SI(self) -> float:
-        return self._velocity_unit_SI
 
     @property
     def l_box_SI(self) -> float:
@@ -619,10 +573,6 @@ Fingerprint         : {self.fingerprint[:12]:>12}
     @property
     def l_box_red(self) -> float:
         return self._l_box_red
-
-    @property
-    def dt_red(self) -> float:
-        return self._dt_red
 
     @property
     def r_cut_red(self) -> float:
@@ -651,10 +601,6 @@ Fingerprint         : {self.fingerprint[:12]:>12}
     @property
     def jiggle(self) -> float:
         return self._inputs.jiggle
-
-    @property
-    def verlet_steps(self) -> int:
-        return self._inputs.verlet_steps
 
     @property
     def tune_mc(self) -> bool:
@@ -689,9 +635,6 @@ Fingerprint         : {self.fingerprint[:12]:>12}
     def convert_temp_to_red(self, temp: Num) -> Num:
         return K_B * temp / self.epsilon_SI
 
-    def convert_time_to_red(self, t: Num) -> Num:
-        return t / self.tau_SI
-
     def convert_mass_to_red(self, m: Num) -> Num:
         return m / self.mass_SI
 
@@ -703,9 +646,6 @@ Fingerprint         : {self.fingerprint[:12]:>12}
 
     def convert_pressure_to_red(self, p: Num) -> Num:
         return p * self.sigma_SI**3 / self.epsilon_SI
-
-    def convert_velocity_to_red(self, v: Num) -> Num:
-        return v / self.velocity_unit_SI
 
     # ==========================================
     # 5. CONVERTERS: Reduced -> SI
@@ -719,9 +659,6 @@ Fingerprint         : {self.fingerprint[:12]:>12}
     def convert_temp_to_SI(self, temp: Num) -> Num:
         return temp * self.epsilon_SI / K_B
 
-    def convert_time_to_SI(self, t: Num) -> Num:
-        return t * self.tau_SI
-
     def convert_mass_to_SI(self, m: Num) -> Num:
         return m * self.mass_SI
 
@@ -733,9 +670,6 @@ Fingerprint         : {self.fingerprint[:12]:>12}
 
     def convert_pressure_to_SI(self, p: Num) -> Num:
         return p * self.epsilon_SI / self.sigma_SI**3
-
-    def convert_velocity_to_SI(self, v: Num) -> Num:
-        return v * self.velocity_unit_SI
 
     # ==========================================
     # 6. DERIVED RUN QUANTITIES
@@ -749,24 +683,6 @@ Fingerprint         : {self.fingerprint[:12]:>12}
     @property
     def volume_SI(self) -> float:
         return self.l_box_SI**3
-
-    @property
-    def trajectory_length_red(self) -> float:
-        """Duration of one HMC trajectory: ``verlet_steps * dt``."""
-        return self.verlet_steps * self._dt_red
-
-    @property
-    def trajectory_length_SI(self) -> float:
-        return self.convert_time_to_SI(self.trajectory_length_red)
-
-    @property
-    def total_trajectory_time_red(self) -> float:
-        """Total integrated time over all iterations: ``n_iter`` trajectories."""
-        return self.n_iter * self.trajectory_length_red
-
-    @property
-    def total_trajectory_time_SI(self) -> float:
-        return self.convert_time_to_SI(self.total_trajectory_time_red)
 
 
 def celsius_to_kelvin(temp_c: Num) -> Num:  # noqa: UP047

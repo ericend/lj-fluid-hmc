@@ -12,6 +12,7 @@ class SimMethod:
     """
     Sampling algorithm used by [`run_simulation`].
     """
+
     Hmc: SimMethod
     Mc: SimMethod
 
@@ -19,6 +20,7 @@ class SimulationResult:
     """
     Unified output returned from the Rust kernel for both MC and HMC runs.
     """
+
     acceptance_ratio: float
     max_disp: float
     n_frames: int
@@ -49,7 +51,14 @@ def pressure(n: int, box_len: float, temperature: float, virial: float) -> float
     """
     ...
 
-def run_simulation(method: SimMethod, positions: NDArray[np.float64] | Sequence[Sequence[float]], params: object, shifted: bool = False, tail_correction: bool = True, progress: bool = True) -> SimulationResult:
+def run_simulation(
+    method: SimMethod,
+    positions: NDArray[np.float64] | Sequence[Sequence[float]],
+    params: object,
+    shifted: bool = False,
+    tail_correction: bool = True,
+    progress: bool = True,
+) -> SimulationResult:
     """
     Run a Lennard-Jones simulation with the chosen sampling method.
 
@@ -64,7 +73,7 @@ def run_simulation(method: SimMethod, positions: NDArray[np.float64] | Sequence[
         in ``SimulationResult.positions``.
     params : SimulationParameters
         Python parameter object providing the reduced-unit fields
-        (``l_box_red``, ``temperature_red``, ``dt_red``, ``r_cut_red``,
+        (``l_box_red``, ``temperature_red``, ``r_cut_red``,
         ``verlet_steps``, ``n_iter``, ``n_eq``, ``n_sample``, ``seed``,
         ``max_disp_red``, ``tune_mc``, ``n_particles``).
     shifted : bool, default=False

@@ -24,7 +24,7 @@ if TYPE_CHECKING:
         run_continuation,
         save_results,
     )
-    from .system import SIInput, SimulationParameters, fcc
+    from .system import MCInput, SimulationParameters, fcc
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +81,7 @@ def run_simulation(
 _LAZY_SUBMODULES = frozenset({"experiments", "system"})
 
 _LAZY_ATTRS: dict[str, tuple[str, str]] = {
-    "SIInput": (".system.parameters", "SIInput"),
+    "MCInput": (".system.parameters", "MCInput"),
     "SimulationParameters": (".system.parameters", "SimulationParameters"),
     "fcc": (".system.lattice", "fcc"),
     "Experiment": (".experiments", "Experiment"),
@@ -111,7 +111,7 @@ def __getattr__(name: str) -> object:
 
 __all__ = [
     "Experiment",
-    "SIInput",
+    "MCInput",
     "SimMethod",
     "SimulationParameters",
     "SimulationResult",
