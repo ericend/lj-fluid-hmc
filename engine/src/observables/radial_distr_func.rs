@@ -65,7 +65,8 @@ pub fn radial_distribution(
     for frame in trajectory {
         for i in 0..n {
             let pos_i = frame[i];
-            for pos_j in &frame[(i + 1)..n] { // i < j upper triangle
+            for pos_j in &frame[(i + 1)..n] {
+                // i < j upper triangle
                 let dr2 = interatomic_distance_sq(pos_i, *pos_j, box_len);
                 if dr2 >= r_max2 {
                     continue;
@@ -134,8 +135,8 @@ mod tests {
         let frame = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
         assert!(radial_distribution(&[], 10.0, 0.1).is_err());
         assert!(radial_distribution(&[vec![[0.0, 0.0, 0.0]]], 10.0, 0.1).is_err());
-        assert!(radial_distribution(&[frame.clone()], 0.0, 0.1).is_err());
-        assert!(radial_distribution(&[frame.clone()], 10.0, 0.0).is_err());
+        assert!(radial_distribution(std::slice::from_ref(&frame), 0.0, 0.1).is_err());
+        assert!(radial_distribution(std::slice::from_ref(&frame), 10.0, 0.0).is_err());
         assert!(radial_distribution(&[frame], 10.0, 6.0).is_err());
     }
 }
