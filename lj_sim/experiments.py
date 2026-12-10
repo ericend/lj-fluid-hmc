@@ -486,6 +486,33 @@ class Experiment:
         save_results(self.path, run_id, method, results)
         return results
 
+    def run_continuation(
+        self,
+        params: SimulationParameters,
+        method: SimMethod | None = None,
+        *,
+        parent_run: str | None = None,
+        shifted: bool = False,
+        tail_correction: bool = True,
+        progress: bool = True,
+    ) -> tuple[str, SimulationResult]:
+        """
+        Run the next stage, starting from the final positions of ``parent_run``.
+
+        ``parent_run`` defaults to the latest run.
+        Returns ``(new_run_id, result)``.
+        """
+        # Inside a method, this name refers to the module-level function.
+        return run_continuation(
+            self.path,
+            params,
+            method=method,
+            parent_run=parent_run,
+            shifted=shifted,
+            tail_correction=tail_correction,
+            progress=progress,
+        )
+
     def save(
         self,
         run_id: str,
