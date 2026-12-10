@@ -12,7 +12,7 @@ __pycache__/
 results/
 /results/
 /tests/results/
-
+runs/
 # Rust build artefacts
 engine/target/
 target/
