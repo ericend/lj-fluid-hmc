@@ -43,6 +43,7 @@ fn progress_bar(current: usize, total: usize) -> String {
 /// * Frenkel & Smit (2002), *Understanding Molecular Simulation*, Ch. 3, Sec. 3.2.1 (Alg. 2, p. 33) & Sec. 3.2.2 (p. 41).
 #[allow(clippy::too_many_arguments)] // hehe...
 pub fn mc_move<R: Rng + ?Sized>(
+    // TODO: implement a version of this that caches particle energies.
     positions: &mut [[f64; 3]],
     box_len: f64,
     max_disp: f64,
@@ -53,7 +54,6 @@ pub fn mc_move<R: Rng + ?Sized>(
     rng: &mut R,
 ) -> Result<bool, &'static str> {
     let n = positions.len();
-
     let i = rng.random_range(0..n);
     let old_pos = positions[i];
     let u_old = particle_i_energy(
