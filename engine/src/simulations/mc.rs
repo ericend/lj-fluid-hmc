@@ -41,23 +41,30 @@ fn progress_bar(current: usize, total: usize) -> String {
 ///
 /// # References
 /// * Frenkel & Smit (2002), *Understanding Molecular Simulation*, Ch. 3, Sec. 3.2.1 (Alg. 2, p. 33) & Sec. 3.2.2 (p. 41).
+#[allow(clippy::too_many_arguments)] // hehe...
 pub fn mc_move<R: Rng + ?Sized>(
     positions: &mut [[f64; 3]],
     box_len: f64,
     max_disp: f64,
     beta: f64,
-    cutoff_radius: Option<f64>,
+    squared_cutoff_radius: f64,
+    u_shift: f64,
     options: CutoffOptions,
     rng: &mut R,
 ) -> Result<bool, &'static str> {
     let n = positions.len();
-    if n == 0 {
-        return Err("positions must not be empty");
-    }
 
     let i = rng.random_range(0..n);
     let old_pos = positions[i];
-    let u_old = particle_i_energy(positions, i, old_pos, box_len, cutoff_radius, options)?;
+    let u_old = particle_i_energy(
+        positions,
+        i,
+        old_pos,
+        box_len,
+        u_shift,
+        squared_cutoff_radius,
+        options,
+    )?;
 
     let trial_pos = [
         (old_pos[0] + rng.random_range(-max_disp..=max_disp)).rem_euclid(box_len),
@@ -65,7 +72,15 @@ pub fn mc_move<R: Rng + ?Sized>(
         (old_pos[2] + rng.random_range(-max_disp..=max_disp)).rem_euclid(box_len),
     ];
 
-    let u_new = match particle_i_energy(positions, i, trial_pos, box_len, cutoff_radius, options) {
+    let u_new = match particle_i_energy(
+        positions,
+        i,
+        trial_pos,
+        box_len,
+        u_shift,
+        squared_cutoff_radius,
+        options,
+    ) {
         Ok(u) => u,
         Err(_) => return Ok(false), // exact overlap => U = +inf => reject
     };
@@ -119,6 +134,8 @@ fn tune_max_disp<R: Rng + ?Sized>(
     initial_positions: &[[f64; 3]],
     params: &ReducedParams,
     options: CutoffOptions,
+    squared_cutoff_radius: f64,
+    u_shift: f64,
     progress: bool,
     rng: &mut R,
 ) -> Result<f64, &'static str> {
@@ -127,7 +144,6 @@ fn tune_max_disp<R: Rng + ?Sized>(
     let n = initial_positions.len();
     let box_len = params.l_box_red;
     let beta = 1.0 / params.temperature_red;
-    let cutoff = Some(params.r_cut_red);
 
     let mut scratch = initial_positions.to_vec(); // disposable pos.
     let mut max_disp = params.max_disp_red.clamp(1e-4, 0.5 * box_len);
@@ -142,7 +158,16 @@ fn tune_max_disp<R: Rng + ?Sized>(
         let mut accepted = 0usize;
         for _ in 0..n {
             // do n=number of particles trials
-            if mc_move(&mut scratch, box_len, max_disp, beta, cutoff, options, rng)? {
+            if mc_move(
+                &mut scratch,
+                box_len,
+                max_disp,
+                beta,
+                squared_cutoff_radius,
+                u_shift,
+                options,
+                rng,
+            )? {
                 accepted += 1;
             }
         }
@@ -246,35 +271,17 @@ pub fn run_mc(
     positions: &mut [[f64; 3]],
     params: &ReducedParams,
     options: CutoffOptions,
+    u_shift: f64,
     progress: bool,
 ) -> Result<SimulationResult, &'static str> {
     let n = positions.len();
-    if n == 0 {
-        return Err("positions must not be empty");
-    }
-    if !(params.temperature_red > 0.0 && params.temperature_red.is_finite()) {
-        return Err("temperature_red must be positive and finite");
-    }
-    if !(params.max_disp_red > 0.0 && params.max_disp_red <= 0.5 * params.l_box_red) {
-        return Err("max_disp_red must be in (0, l_box_red / 2]");
-    }
-    if params.n_eq >= params.n_iter {
-        return Err("n_eq must be strictly less than n_iter");
-    }
-    if params.n_sample == 0 {
-        return Err("n_sample must be >= 1");
-    }
-
-    let cutoff = Some(params.r_cut_red);
-    lj_particle_potential_and_virial(positions, params.l_box_red, cutoff, options)?; // Validation step.
-                                                                                     // If we have errors this will catch it before loops start running
-
+    let rc2 = params.r_cut_red * params.r_cut_red;
     let mut rng = ChaCha8Rng::seed_from_u64(params.seed); // build rng obj.
     let beta = 1.0 / params.temperature_red; // kb effectively = 1 in reduced units
 
     // tune max displacement to [30%, 50%]
     let max_disp = if params.tune_mc {
-        tune_max_disp(positions, params, options, progress, &mut rng)?
+        tune_max_disp(positions, params, options, rc2, u_shift, progress, &mut rng)?
     } else {
         params.max_disp_red
     };
@@ -289,7 +296,8 @@ pub fn run_mc(
                     params.l_box_red,
                     max_disp,
                     beta,
-                    cutoff,
+                    rc2,
+                    u_shift,
                     options,
                     &mut rng,
                 )?;
@@ -324,7 +332,8 @@ pub fn run_mc(
                 params.l_box_red,
                 max_disp,
                 beta,
-                cutoff,
+                rc2,
+                u_shift,
                 options,
                 &mut rng,
             )? {
@@ -334,8 +343,13 @@ pub fn run_mc(
 
         if sweep % params.n_sample == 0 {
             // record one frame every n_sample prod sweep
-            let energetics =
-                lj_particle_potential_and_virial(positions, params.l_box_red, cutoff, options)?;
+            let energetics = lj_particle_potential_and_virial(
+                positions,
+                params.l_box_red,
+                u_shift,
+                rc2,
+                options,
+            )?;
             for pos in positions.iter() {
                 trajectory_flat.extend_from_slice(pos);
             }

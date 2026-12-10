@@ -1,11 +1,13 @@
 pub mod hmc;
 pub mod mc;
 
+use crate::{
+    interactions::{lj_inverse_powers, lj_potential},
+    observables::potential::CutoffOptions,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-
-use crate::observables::potential::CutoffOptions;
 
 /// Sampling algorithm used by [`run_simulation`].
 #[pyclass(eq, eq_int, from_py_object)]
@@ -42,6 +44,68 @@ pub struct ReducedParams {
     pub tune_mc: bool,
     /// Number of particles.
     pub n_particles: f64,
+}
+
+impl ReducedParams {
+    pub fn calculate_u_shift(&self) -> Result<f64, &'static str> {
+        let rc2 = self.r_cut_red * self.r_cut_red;
+        let (inv_rc12, inv_rc6) = lj_inverse_powers(rc2)?;
+        lj_potential(inv_rc12, inv_rc6)
+    }
+    /// Check every precondition the MC kernel relies on, once, before the run.
+    pub fn validate(&self, positions: &[[f64; 3]]) -> Result<(), String> {
+        let l = self.l_box_red;
+        if !(l.is_finite() && l > 0.0) {
+            return Err(format!("l_box_red must be positive and finite (got {l})"));
+        }
+        if !(self.temperature_red.is_finite() && self.temperature_red > 0.0) {
+            return Err(format!(
+                "temperature_red must be positive and finite (got {})",
+                self.temperature_red
+            ));
+        }
+        if !(self.r_cut_red > 0.0 && self.r_cut_red <= 0.5 * l) {
+            return Err(format!(
+                "r_cut_red must be in (0, l_box_red / 2] (got {}, L/2 = {})",
+                self.r_cut_red,
+                0.5 * l
+            ));
+        }
+        if !(self.max_disp_red.is_finite() && self.max_disp_red > 0.0 && self.max_disp_red < l) {
+            return Err(format!(
+                "max_disp_red must be in (0, l_box_red) (got {})",
+                self.max_disp_red
+            ));
+        }
+        if self.n_sample == 0 {
+            return Err("n_sample must be at least 1".into());
+        }
+        if self.n_iter < self.n_eq + self.n_sample {
+            return Err(format!(
+                "n_iter ({}) must exceed n_eq ({}) by at least n_sample ({})",
+                self.n_iter, self.n_eq, self.n_sample
+            ));
+        }
+
+        let n = positions.len();
+        if n < 2 {
+            return Err("need at least 2 particles".into());
+        }
+        if self.n_particles != n as f64 {
+            return Err(format!(
+                "n_particles ({}) does not match positions ({n})",
+                self.n_particles
+            ));
+        }
+        for (idx, p) in positions.iter().enumerate() {
+            if !p.iter().all(|&x| x.is_finite() && (0.0..l).contains(&x)) {
+                return Err(format!(
+                    "particle {idx} at {p:?} is not finite or not inside [0, {l})"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Unified output returned from the Rust kernel for both MC and HMC runs.
@@ -144,15 +208,21 @@ pub fn run_simulation(
     tail_correction: bool,
     progress: bool,
 ) -> PyResult<SimulationResult> {
+    params.validate(&positions).map_err(PyValueError::new_err)?;
     let options = CutoffOptions {
         shifted,
         tail_correction,
     };
 
+    let u_shift = if options.shifted {
+        params.calculate_u_shift().map_err(PyValueError::new_err)?
+    } else {
+        0.0
+    };
+
     match method {
-        SimMethod::Mc => {
-            mc::run_mc(&mut positions, &params, options, progress).map_err(PyValueError::new_err)
-        }
+        SimMethod::Mc => mc::run_mc(&mut positions, &params, options, u_shift, progress)
+            .map_err(PyValueError::new_err),
         SimMethod::Hmc => {
             hmc::run_hmc(&mut positions, &params, options).map_err(PyValueError::new_err)
         }

@@ -3,19 +3,6 @@
 //! All quantities are in reduced Lennard-Jones units: lengths in units of `σ`
 //! and energies in units of `ε`.
 
-/// Checks that both inverse powers are positive and finite.
-///
-/// `x > 0.0` is false for `NaN`, so `NaN` is rejected along with zero and
-/// negative values.
-fn check_even_inverse_powers(inv_r12: f64, inv_r6: f64) -> Result<(), &'static str> {
-    let valid = |x: f64| x > 0.0 && x.is_finite();
-    if valid(inv_r12) && valid(inv_r6) {
-        Ok(())
-    } else {
-        Err("inv_r12 and inv_r6 must both be positive and finite")
-    }
-}
-
 /// Lennard-Jones pair energy from precomputed inverse powers.
 ///
 /// `U* = 4 (inv_r12 - inv_r6)`. The inputs must be consistent
@@ -35,7 +22,6 @@ fn check_even_inverse_powers(inv_r12: f64, inv_r6: f64) -> Result<(), &'static s
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From
 ///   Algorithms to Applications* (2nd ed.), Eq. (3.2.10), p. 41. Academic Press.
 pub fn lj_potential(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
-    check_even_inverse_powers(inv_r12, inv_r6)?;
     Ok(4.0 * (inv_r12 - inv_r6))
 }
 
@@ -61,7 +47,6 @@ pub fn lj_potential(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From
 ///   Algorithms to Applications* (2nd ed.), Eq. (3.4), p. 52. Academic Press.
 pub fn lj_virial(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
-    check_even_inverse_powers(inv_r12, inv_r6)?;
     Ok(24.0 * (2.0 * inv_r12 - inv_r6)) // Lennard-Jones pair virial defined as the derivate of the lennard jones potential multiplied with the pair particle distance.
 }
 
@@ -79,17 +64,8 @@ pub fn lj_virial(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
 /// Returns `Err` if `dr2` is not positive and finite, or if either result
 /// overflows or underflows. On success, both results are positive and finite.
 pub fn lj_inverse_powers(dr2: f64) -> Result<(f64, f64), &'static str> {
-    if !(dr2 > 0.0 && dr2.is_finite()) {
-        return Err("squared separation must be positive and finite");
-    }
-
     let inv_r6 = (1.0 / dr2).powi(3);
     let inv_r12 = inv_r6 * inv_r6;
-
-    check_even_inverse_powers(inv_r12, inv_r6).map_err(|_| {
-        "squared separation is out of range: its inverse powers overflow or underflow"
-    })?;
-
     Ok((inv_r12, inv_r6))
 }
 
