@@ -2,6 +2,7 @@ import numpy as np
 from numpy import typing as npt
 
 
+# This is replaceed with a faster funcion in Rust
 def radial_distribution(
     positions: npt.NDArray[np.float64],
     box_length: float,

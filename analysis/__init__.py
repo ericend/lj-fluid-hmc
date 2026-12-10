@@ -1,3 +1,5 @@
+from lj_sim._core import radial_distribution
+
 from .loaders import get_latest_experiment, load_final_positions
 from .plotting import plot_positions_3d
 from .statistics import running_mean
@@ -12,5 +14,6 @@ __all__ = [
     "load_final_positions",
     "neighbor_counts",
     "plot_positions_3d",
+    "radial_distribution",
     "running_mean",
 ]

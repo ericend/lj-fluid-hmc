@@ -15,6 +15,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SimulationResult>()?;
     m.add_function(wrap_pyfunction!(run_simulation, m)?)?;
     m.add_function(wrap_pyfunction!(observables::py_pressure, m)?)?;
+    m.add_function(wrap_pyfunction!(observables::py_radial_distribution, m)?)?;
     Ok(())
 }
 
