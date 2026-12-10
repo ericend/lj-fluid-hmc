@@ -3,10 +3,12 @@
 HDF5 storage for single- and multi-stage Lennard-Jones experiments.
 
 Each experiment lives in one HDF5 file containing sequential, write-once run
-subgroups (``runs/run_000``, ``runs/run_001``, ...).
+subgroups. A run is named ``run_000``, ``run_001``, ... unless a custom name
+such as ``"Liquid phase"`` is given. Creation order is stored in each run's
+``index`` attribute, so names do not need to sort chronologically.
 Every stage stores its own validated parameters, units, provenance,
- initial/final coordinates, and observable time series so completed stages
-  are never mutated.
+initial/final coordinates, and observable time series so completed stages
+are never mutated.
 
 File layout
 -----------
@@ -15,8 +17,8 @@ File layout
     experiment.hdf5
     ├── attrs: schema_version, created_utc
     └── runs/
-        ├── run_000/
-        │   ├── attrs: summary, parent_run
+        ├── <name or run_000>/
+        │   ├── attrs: summary, parent_run, index
         │   ├── inputs/          attrs: `SIInput` fields + `<name>_units`
         │   ├── derived/         attrs: scales & reduced values + `<name>_units`
         │   ├── metadata/        attrs: schema version, fingerprint, constants
@@ -29,13 +31,14 @@ File layout
         │   │   ├── potential_energy  (M,) float64  [units = "epsilon"]
         │   │   └── virial            (M,) float64  [units = "epsilon"]
         │   └── results/         attrs: method, acceptance_ratio, final_step_size
-        └── run_001/
-            └── ... (chained from run_000/positions/trajectory[-1])
+        └── <name or run_001>/
+            └── ... (chained from the parent run's positions/trajectory[-1])
 """
 
 from __future__ import annotations
 
 import math
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -55,6 +58,7 @@ if TYPE_CHECKING:
 _UNITS_SUFFIX = "_units"
 _METADATA_UNITS = {"K_B": "J/K", "N_A": "1/mol"}
 TIMESTAMP_FORMAT = "%Y%m%d_%H%M%S"
+_RUN_PATTERN = re.compile(r"run_(\d+)$")
 
 # Fields that must remain identical when continuing a trajectory into a new run.
 _CONTINUATION_INVARIANTS: tuple[tuple[str, str], ...] = (
@@ -86,6 +90,36 @@ def _format_run_id(index: int) -> str:
     return f"run_{index:03d}"
 
 
+def _run_index(runs_grp: h5py.Group, run_id: str) -> int:
+    """Creation order of a run: stored index, or parsed from 'run_NNN' (old files)."""
+    attrs = runs_grp[run_id].attrs
+    if "index" in attrs:
+        return int(attrs["index"])
+    match = _RUN_PATTERN.match(run_id)
+    if match is None:
+        raise ValueError(f"Run {run_id!r} has no 'index' attribute.")
+    return int(match.group(1))
+
+
+def _ordered_run_ids(runs_grp: h5py.Group) -> list[str]:
+    """Run ids in creation order (not alphabetical)."""
+    return sorted(runs_grp.keys(), key=lambda k: _run_index(runs_grp, k))
+
+
+def _new_run_id(runs_grp: h5py.Group, name: str | None) -> tuple[str, int]:
+    """Return ``(run_id, index)`` for the next run: ``run_NNN`` unless ``name`` is given."""
+    index = max((_run_index(runs_grp, k) for k in runs_grp), default=-1) + 1
+    if name is None:
+        run_id = _format_run_id(index)
+    else:
+        run_id = name.strip()
+        if not run_id or "/" in run_id or run_id in {".", ".."}:
+            raise ValueError(f"Invalid run name {name!r}: must be non-empty, no '/'.")
+    if run_id in runs_grp:
+        raise ValueError(f"Run {run_id!r} already exists.")
+    return run_id, index
+
+
 def _resolve_run_group(f: h5py.File, run_id: str | None) -> h5py.Group:
     """Return the requested ``runs/<run_id>`` group (defaults to the latest run)."""
     if "runs" not in f:
@@ -94,7 +128,7 @@ def _resolve_run_group(f: h5py.File, run_id: str | None) -> h5py.Group:
         raise KeyError("File does not contain a 'runs' group.")
 
     runs_grp = f["runs"]
-    existing = sorted(runs_grp.keys())
+    existing = _ordered_run_ids(runs_grp)
     if not existing:
         raise ValueError("No runs found inside 'runs/'.")
 
@@ -140,9 +174,11 @@ def _init_stage_group(
     initial_positions: npt.ArrayLike,
     *,
     parent_run: str,
+    index: int,
 ) -> None:
     stage = runs_grp.create_group(run_id)
     stage.attrs["parent_run"] = parent_run
+    stage.attrs["index"] = index
     _write_parameters(stage, params)
     _write_dataset(
         stage,
@@ -158,11 +194,14 @@ def create_experiment(
     initial_positions: npt.ArrayLike,
     *,
     timestamp: bool = True,
+    name: str | None = None,
 ) -> tuple[Path, str]:
     """
-    Create a new HDF5 experiment file and initialize ``run_000``.
+    Create a new HDF5 experiment file and initialize its first run.
 
-    Returns ``(resolved_path, "run_000")``.
+    The first run is called ``run_000`` unless ``name`` is given.
+
+    Returns ``(resolved_path, run_id)``.
     """
     now = datetime.now().astimezone()
     path = Path(path)
@@ -172,11 +211,13 @@ def create_experiment(
     if path.exists():
         raise FileExistsError(f"{path} already exists; refusing to overwrite.")
 
-    run_id = _format_run_id(0)
     with h5py.File(path, "x") as f:
         f.attrs["created_utc"] = now.astimezone(UTC).isoformat()
         runs_grp = f.create_group("runs")
-        _init_stage_group(runs_grp, run_id, params, initial_positions, parent_run="")
+        run_id, index = _new_run_id(runs_grp, name)
+        _init_stage_group(
+            runs_grp, run_id, params, initial_positions, parent_run="", index=index
+        )
     return path, run_id
 
 
@@ -185,12 +226,15 @@ def prepare_continuation(
     params: SimulationParameters,
     *,
     parent_run: str | None = None,
+    name: str | None = None,
 ) -> tuple[str, npt.NDArray[np.float64]]:
     """
-    Create the next ``run_XXX`` stage chained from an earlier stage's final positions.
+    Create the next run chained from an earlier stage's final positions.
 
-    Validates that the parent stage has completed (``positions/final`` exists),
-    that box size and substance properties match, and that ``params.jiggle == 0.0``.
+    The new run is called ``run_NNN`` (next free number) unless ``name`` is given.
+    Validates that the parent stage has saved positions, that substance
+    properties match, and that ``params.jiggle == 0.0``. ``parent_run``
+    defaults to the most recently created run.
 
     Returns ``(new_run_id, initial_positions)``.
     """
@@ -202,13 +246,15 @@ def prepare_continuation(
 
     with h5py.File(path, "r+") as f:
         runs_grp = f["runs"]
-        existing = sorted(runs_grp.keys())
+        existing = _ordered_run_ids(runs_grp)
         if not existing:
             raise ValueError("Cannot continue an experiment with no existing runs.")
 
         source_id = existing[-1] if parent_run is None else parent_run
         if source_id not in runs_grp:
-            raise KeyError(f"Parent run {source_id!r} does not exist.")
+            raise KeyError(
+                f"Parent run {source_id!r} does not exist (available: {existing})."
+            )
 
         source_grp = runs_grp[source_id]
         if "positions/trajectory" in source_grp:
@@ -238,10 +284,16 @@ def prepare_continuation(
                     f"{old_val!r}, new run has {new_val!r}."
                 )
 
-        next_index = max(int(name.split("_")[1]) for name in existing) + 1
-        new_run_id = _format_run_id(next_index)
+        new_run_id, index = _new_run_id(runs_grp, name)
 
-        _init_stage_group(runs_grp, new_run_id, params, positions, parent_run=source_id)
+        _init_stage_group(
+            runs_grp,
+            new_run_id,
+            params,
+            positions,
+            parent_run=source_id,
+            index=index,
+        )
 
     return new_run_id, positions
 
@@ -296,11 +348,11 @@ def save_results(
 
 
 def list_runs(path: str | Path) -> list[str]:
-    """Return the sorted list of stage IDs (e.g. ``['run_000', 'run_001']``)."""
+    """Return run IDs in creation order (e.g. ``['run_000', 'Liquid phase']``)."""
     with h5py.File(path, "r") as f:
         if "runs" not in f:
             return []
-        return sorted(f["runs"].keys())
+        return _ordered_run_ids(f["runs"])
 
 
 def load_parameters(
@@ -339,8 +391,9 @@ def read_dataset(
         path: Path to the experiment HDF5 file.
         name: Relative dataset path within the run stage (e.g.
             ``"observables/potential_energy"`` or ``"positions/final"``).
-        run_id: Stage group name inside ``runs/`` (e.g. ``"run_000"``). If ``None``,
-            resolves to the latest sorted stage via :func:`_resolve_run_group`.
+        run_id: Stage group name inside ``runs/`` (e.g. ``"run_000"`` or a custom
+            name such as ``"Liquid phase"``). If ``None``, resolves to the most
+            recently created stage via :func:`_resolve_run_group`.
 
     Returns:
         NumPy ``float64`` array containing the dataset loaded into memory.
@@ -371,6 +424,7 @@ def run_continuation(
     method: SimMethod | None = None,
     *,
     parent_run: str | None = None,
+    name: str | None = None,
     shifted: bool = False,
     tail_correction: bool = True,
     progress: bool = True,
@@ -380,7 +434,9 @@ def run_continuation(
     from . import run_simulation
 
     active_method = _SimMethod.Mc if method is None else method
-    run_id, start_positions = prepare_continuation(path, params, parent_run=parent_run)
+    run_id, start_positions = prepare_continuation(
+        path, params, parent_run=parent_run, name=name
+    )
     try:
         res = run_simulation(
             active_method,
@@ -420,10 +476,11 @@ class Experiment:
         initial_positions: npt.ArrayLike,
         *,
         timestamp: bool = True,
+        name: str | None = None,
     ) -> Experiment:
-        """Create a new HDF5 experiment and initialize ``run_000``."""
+        """Create a new HDF5 experiment and initialize its first run (``run_000`` or ``name``)."""
         resolved_path, _ = create_experiment(
-            path, params, initial_positions, timestamp=timestamp
+            path, params, initial_positions, timestamp=timestamp, name=name
         )
         return cls(resolved_path)
 
@@ -441,11 +498,16 @@ class Experiment:
         chain: bool = False,
         parent_run: str | None = None,
         *,
+        name: str | None = None,
         shifted: bool = False,
         tail_correction: bool = True,
         progress: bool = True,
     ) -> tuple[str, SimulationResult] | SimulationResult:
-        """Run MC in the latest stage or continue from a completed (parent) stage."""
+        """
+        Run MC in the latest stage or continue from a completed (parent) stage.
+
+        ``name`` is only used when ``chain=True`` (it names the new run).
+        """
         from . import SimMethod, run_continuation, run_simulation
 
         run_ids = list_runs(self.path)
@@ -469,6 +531,7 @@ class Experiment:
                 params,
                 method=method,
                 parent_run=run_id,
+                name=name,
                 shifted=shifted,
                 tail_correction=tail_correction,
                 progress=progress,
@@ -492,6 +555,7 @@ class Experiment:
         method: SimMethod | None = None,
         *,
         parent_run: str | None = None,
+        name: str | None = None,
         shifted: bool = False,
         tail_correction: bool = True,
         progress: bool = True,
@@ -499,7 +563,8 @@ class Experiment:
         """
         Run the next stage, starting from the final positions of ``parent_run``.
 
-        ``parent_run`` defaults to the latest run.
+        ``parent_run`` defaults to the most recently created run. The new run is
+        called ``run_NNN`` unless ``name`` is given.
         Returns ``(new_run_id, result)``.
         """
         # Inside a method, this name refers to the module-level function.
@@ -508,6 +573,7 @@ class Experiment:
             params,
             method=method,
             parent_run=parent_run,
+            name=name,
             shifted=shifted,
             tail_correction=tail_correction,
             progress=progress,
