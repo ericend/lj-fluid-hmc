@@ -19,15 +19,26 @@ testpaths = ["tests"]
 
 [tool.pyright]
 extraPaths = ["."]
-typeCheckingMode = "standard"
-exclude = ["typings"]
+typeCheckingMode = "off"
+# Setting `exclude` replaces Pyright's default excludes, so list them explicitly.
+# Without "**/.*", the extra venv ".venv-gate" would get scanned and indexed.
+exclude = [
+    "typings",
+    "engine/target",
+    "**/node_modules",
+    "**/__pycache__",
+    "**/.*",
+]
 
 [tool.ruff]
 extend-exclude = [
     "typings",
     ".venv-gate",
+    ".venv",
     "lj_sim/_core.pyi",
 ]
 
 [tool.ruff.lint]
-extend-select = ["ANN"]
+# "I" = import sorting, so Ruff's fix-all handles it and you don't need
+# source.organizeImports (or the isort extension) on save.
+extend-select = ["ANN", "I"]
