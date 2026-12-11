@@ -24,7 +24,7 @@ if TYPE_CHECKING:
         run_continuation,
         save_results,
     )
-    from .system import MCInput, SimulationParameters, fcc
+    from .system import SimulationParameters, fcc
 
 
 @dataclass(frozen=True, slots=True)

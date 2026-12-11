@@ -136,6 +136,7 @@ def _close(stored: object, current: float, rel_tol: float) -> bool:
 def _validate_common_mc(
     *,
     tune_mc: bool,
+    n_tune_steps: int,
     n_particles: int,
     lattice: str,
     jiggle: float,
@@ -149,6 +150,8 @@ def _validate_common_mc(
         raise ValueError("jiggle must be finite (no nan or inf).")
     if not isinstance(tune_mc, bool):
         raise TypeError(f"tune_mc must be a bool, got {tune_mc!r}.")
+    if not isinstance(n_tune_steps, int) and n_tune_steps > 0:
+        raise TypeError(f"tunen_tune_steps_mc must be a positive int, got {tune_mc!r}.")
     if min(n_particles, n_iter, n_sample) < 1:
         raise ValueError("n_particles, n_iter, and n_sample must be >= 1.")
     n_lo = _fcc_cells_floor(n_particles)
@@ -204,6 +207,9 @@ class MCInput_SI:
         If True, automatically tune ``max_disp`` prior to the production MC
         run to target an acceptance ratio in [0.30, 0.50], then reset to the
         starting configuration before equilibration.
+    n_tune_steps: int, default: 500
+        If tune_mc is True then this lets you select the amount of steps
+        the displacement tuning engine takes.
     n_particles : int, default: 256
         Total number of atoms (4 * n**3 for cubic FCC lattice, n >= 1).
     lattice : str, default: "FCC"
@@ -230,6 +236,7 @@ class MCInput_SI:
     r_cut: float = 8.5e-10  # m
     max_disp: float = 5.1e-11  # m (0.15 sigma for argon)
     tune_mc: bool = True
+    n_tune_steps: int = 500
     n_particles: int = 256
     lattice: str = "FCC"
     jiggle: float = 0.0
@@ -256,6 +263,7 @@ class MCInput_SI:
             )
         _validate_common_mc(
             tune_mc=self.tune_mc,
+            n_tune_steps=self.n_tune_steps,
             n_particles=self.n_particles,
             lattice=self.lattice,
             jiggle=self.jiggle,
@@ -285,6 +293,9 @@ class MCInput_reduced:
         If True, automatically tune ``max_disp`` prior to the production MC
         run to target an acceptance ratio in [0.30, 0.50], then reset to the
         starting configuration before equilibration.
+    n_tune_steps: int, default: 500
+        If tune_mc is True then this lets you select the amount of steps
+        the displacement tuning engine takes.
     n_particles : int, default: 256
         Total number of atoms (4 * n**3 for cubic FCC lattice, n >= 1).
     lattice : str, default: "FCC"
@@ -308,6 +319,7 @@ class MCInput_reduced:
     r_cut: float = 2.5  # sigma
     max_disp: float = 0.15  # sigma
     tune_mc: bool = True
+    n_tune_steps: int = 500
     n_particles: int = 256
     lattice: str = "FCC"
     jiggle: float = 0.0
@@ -326,6 +338,7 @@ class MCInput_reduced:
             )
         _validate_common_mc(
             tune_mc=self.tune_mc,
+            n_tune_steps=self.n_tune_steps,
             n_particles=self.n_particles,
             lattice=self.lattice,
             jiggle=self.jiggle,
@@ -568,6 +581,7 @@ Lattice Jiggle      : {self.jiggle:>12.4f}
 Total Particles     : {self.n_particles:>12}
 Unit Cells (1D)     : {self.n_cells:>12}  (derived: N = 4n^3)
 Tune MC Step Size   : {self.tune_mc!s:>12}
+Tuning Steps        : {self.n_tune_steps!s:>12}
 Total Sweeps        : {self.n_iter:>12}
 Eq. Sweeps          : {self.n_eq:>12}
 Sample Interval     : {self.n_sample:>12}
@@ -701,6 +715,10 @@ Fingerprint         : {self.fingerprint[:12]:>12}
     @property
     def tune_mc(self) -> bool:
         return self._inputs.tune_mc
+
+    @property
+    def n_tune_steps(self) -> int:
+        return self._inputs.n_tune_steps
 
     @property
     def n_iter(self) -> int:

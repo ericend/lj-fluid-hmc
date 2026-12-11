@@ -105,7 +105,7 @@ pub fn mc_move<R: Rng + ?Sized>(
 ///
 /// 1. Clamps `params.max_disp_red` to `[1e-4, 0.5 * l_box_red]` in recued units (the upper
 ///    bound enforces the minimum image convention).
-/// 2. Runs up to `MAX_TUNE_SWEEPS` (`500`) sweeps of `N` single-particle
+/// 2. Runs up to `max_tune_sweeps` (`500`) sweeps of `N` single-particle
 ///    [`mc_move`] attempts on `scratch`.
 /// 3. After 20 warm-up sweeps, exits early once the sweep acceptance rate lies
 ///    in `[0.30, 0.50]`; otherwise scales `max_disp` by `1.05` (if `> 0.50`) or
@@ -139,7 +139,7 @@ fn tune_max_disp<R: Rng + ?Sized>(
     progress: bool,
     rng: &mut R,
 ) -> Result<f64, &'static str> {
-    const MAX_TUNE_SWEEPS: usize = 500;
+    let max_tune_sweeps: usize = params.n_tune_steps;
 
     let n = initial_positions.len();
     let box_len = params.l_box_red;
@@ -153,7 +153,7 @@ fn tune_max_disp<R: Rng + ?Sized>(
     let mut final_sweep = 0usize;
     let mut last_acc = 0.0;
 
-    for sweep in 1..=MAX_TUNE_SWEEPS {
+    for sweep in 1..=max_tune_sweeps {
         final_sweep = sweep;
         let mut accepted = 0usize;
         for _ in 0..n {
@@ -174,9 +174,9 @@ fn tune_max_disp<R: Rng + ?Sized>(
 
         last_acc = accepted as f64 / n as f64; // last acceptance rate
         if progress && last_print.elapsed() >= UPDATE_INTERVAL {
-            let bar = progress_bar(sweep, MAX_TUNE_SWEEPS);
+            let bar = progress_bar(sweep, max_tune_sweeps);
             eprint!(
-                "\r[MC Tune] {bar} {sweep:>3}/{MAX_TUNE_SWEEPS} | dr_max = {max_disp:.4} | acc = {:>4.1}%   ",
+                "\r[MC Tune] {bar} {sweep:>3}/{max_tune_sweeps} | dr_max = {max_disp:.4} | acc = {:>4.1}%   ",
                 100.0 * last_acc // print last acceptance ratio
             );
             let _ = io::stderr().flush();

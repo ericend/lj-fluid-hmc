@@ -42,6 +42,8 @@ pub struct ReducedParams {
     pub max_disp_red: f64,
     /// Whether to adapt the MC step size during equilibration (MC only).
     pub tune_mc: bool,
+    /// Number of tuning steps.
+    pub n_tune_steps: usize,
     /// Number of particles.
     pub n_particles: f64,
 }

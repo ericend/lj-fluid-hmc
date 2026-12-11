@@ -37,13 +37,11 @@ def pressure(n: int, box_len: float, temperature: float, virial: float) -> float
     ```
 
     For an instantaneous pressure from kinetic energies, pass the kinetic
-    temperature `T = 2K / (3N)`. Pass the virial from [`super::potential::energy_and_virial`],
+    temperature `T = 2K / (3N)` (equipartition theorem).
+    Pass the virial from [`super::potential::energy_and_virial`],
     which already includes the tail term if it was requested.
 
-    # Errors
 
-    Returns `Err` if `box_len` is not positive and finite, or if `temperature`
-    is negative or not finite.
     # References
     * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.4.1), p. 57. Academic Press.
     """
