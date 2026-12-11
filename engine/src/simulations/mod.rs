@@ -53,7 +53,7 @@ impl ReducedParams {
         let rc2 = self.r_cut_red * self.r_cut_red;
         let (inv_rc12, inv_rc6) = lj_inverse_powers(rc2)?;
         lj_potential(inv_rc12, inv_rc6)
-    }
+    } // precalculate u_shift
     /// Check every precondition the MC kernel relies on, once, before the run.
     pub fn validate(&self, positions: &[[f64; 3]]) -> Result<(), String> {
         let l = self.l_box_red;

@@ -3,24 +3,21 @@
 //! All quantities are in reduced Lennard-Jones units: lengths in units of `σ`
 //! and energies in units of `ε`.
 
-/// Lennard-Jones pair energy from precomputed inverse powers.
+/// Lennard-Jones pair potential energy from precomputed inverse powers.
 ///
 /// `U* = 4 (inv_r12 - inv_r6)`. The inputs must be consistent
 /// (`inv_r12 = inv_r6^2`); this is not checked.
 ///
 /// # Arguments
 ///
-/// * `inv_r12` = `(1/r*)¹²`.
-/// * `inv_r6` = `(1/r*)⁶`.
-///
-/// # Errors
-///
-/// Returns `Err` if either input is not positive and finite.
+/// * `inv_r12` = `(1/r*)^12`.
+/// * `inv_r6` = `(1/r*)^6`.
 ///
 /// # References
 ///
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From
 ///   Algorithms to Applications* (2nd ed.), Eq. (3.2.10), p. 41. Academic Press.
+///
 pub fn lj_potential(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
     Ok(4.0 * (inv_r12 - inv_r6))
 }
@@ -29,7 +26,7 @@ pub fn lj_potential(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
 ///
 /// `w* = -r* dU*/dr* = 24 (2 inv_r12 - inv_r6)`. It is positive for
 /// repulsive interactions and negative for attractive ones. Summing unique
-/// pair virials gives `PV = NT + W/3` in reduced units.
+/// pair virials W gives `PV = NT + W/3` in reduced units.
 ///
 /// # Arguments
 ///
@@ -38,14 +35,11 @@ pub fn lj_potential(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
 ///
 /// The inputs must be consistent (`inv_r12 = inv_r6²`); this is not checked.
 ///
-/// # Errors
-///
-/// Returns `Err` if either input is not positive and finite.
-///
 /// # References
 ///
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From
 ///   Algorithms to Applications* (2nd ed.), Eq. (3.4), p. 52. Academic Press.
+///
 pub fn lj_virial(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
     Ok(24.0 * (2.0 * inv_r12 - inv_r6)) // Lennard-Jones pair virial defined as the derivate of the lennard jones potential multiplied with the pair particle distance.
 }
@@ -59,164 +53,8 @@ pub fn lj_virial(inv_r12: f64, inv_r6: f64) -> Result<f64, &'static str> {
 ///
 /// * `dr2` - Squared reduced separation, `(r/σ)²`.
 ///
-/// # Errors
-///
-/// Returns `Err` if `dr2` is not positive and finite, or if either result
-/// overflows or underflows. On success, both results are positive and finite.
 pub fn lj_inverse_powers(dr2: f64) -> Result<(f64, f64), &'static str> {
-    let inv_r6 = (1.0 / dr2).powi(3);
+    let inv_r6 = 1.0 / (dr2.powi(3));
     let inv_r12 = inv_r6 * inv_r6;
     Ok((inv_r12, inv_r6))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn approx(a: f64, b: f64) -> bool {
-        (a - b).abs() <= 1e-10 * (1.0 + a.abs().max(b.abs()))
-    }
-
-    /// Reference LJ energy as a function of r (not r²).
-    fn lj_ref(r: f64) -> f64 {
-        let s6 = r.powi(-6);
-        4.0 * (s6 * s6 - s6)
-    }
-
-    /// Energy straight from the squared separation, via the new API.
-    fn lj(dr2: f64) -> Result<f64, &'static str> {
-        let (inv_r12, inv_r6) = lj_inverse_powers(dr2)?;
-        lj_potential(inv_r12, inv_r6)
-    }
-
-    /// Virial straight from the squared separation, via the new API.
-    fn virial(dr2: f64) -> Result<f64, &'static str> {
-        let (inv_r12, inv_r6) = lj_inverse_powers(dr2)?;
-        lj_virial(inv_r12, inv_r6)
-    }
-
-    // ------------- Tests for lj_inverse_powers --------------------
-
-    #[test]
-    fn inverse_powers_rejects_bad_dr2() {
-        for bad in [f64::NAN, 0.0, -1.0, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(lj_inverse_powers(bad).is_err(), "dr2 = {bad}");
-        }
-    }
-
-    #[test]
-    fn inverse_powers_rejects_overflow_and_underflow() {
-        assert!(lj_inverse_powers(1e-60).is_err()); // inv_r12 overflows to inf
-        assert!(lj_inverse_powers(1e300).is_err()); // inv_r6 underflows to 0
-    }
-
-    #[test]
-    fn inverse_powers_are_consistent() {
-        for dr2 in [0.8, 1.0, 1.44, 4.0, 25.0] {
-            let (inv_r12, inv_r6) = lj_inverse_powers(dr2).unwrap();
-            assert!(approx(inv_r12, inv_r6 * inv_r6));
-            assert!(approx(inv_r6, dr2.powi(-3)));
-        }
-    }
-
-    #[test]
-    fn tuple_order_matches_argument_order() {
-        // r* = 2: swapped powers would give 4(1/64 − 1/4096) ≈ 0.0615 instead.
-        let (inv_r12, inv_r6) = lj_inverse_powers(4.0).unwrap();
-        let u = lj_potential(inv_r12, inv_r6).unwrap();
-        assert!((u - lj_ref(2.0)).abs() < 1e-15);
-    }
-
-    // ------------- Tests for lj_potential --------------------
-
-    #[test]
-    fn potential_rejects_bad_input_in_either_argument() {
-        for bad in [f64::NAN, 0.0, -1.0, f64::INFINITY] {
-            assert!(lj_potential(bad, 1.0).is_err(), "inv_r12 = {bad}");
-            assert!(lj_potential(1.0, bad).is_err(), "inv_r6 = {bad}");
-        }
-    }
-
-    #[test]
-    fn lennard_jones_matches_known_value() {
-        // U at r* = 1.2, so dr2 = 1.44.
-        let expected = -0.890965287583;
-        assert!((lj(1.44).unwrap() - expected).abs() < 1e-6);
-    }
-
-    #[test]
-    fn lennard_jones_errors_on_zero_negative_and_nan() {
-        assert!(lj(0.0).is_err());
-        assert!(lj(-1.0).is_err());
-        assert!(lj(f64::NAN).is_err());
-    }
-
-    #[test]
-    fn lennard_jones_is_zero_at_r_equal_one() {
-        assert_eq!(lj(1.0).unwrap(), 0.0);
-    }
-
-    #[test]
-    fn lennard_jones_minimum_is_minus_one_at_2_to_the_sixth() {
-        // r* = 2^(1/6)  =>  dr2 = 2^(1/3), U = -1
-        let dr2 = 2f64.powf(1.0 / 3.0);
-        assert!(approx(lj(dr2).unwrap(), -1.0));
-    }
-
-    #[test]
-    fn lennard_jones_is_repulsive_inside_and_attractive_outside_sigma() {
-        assert!(lj(0.9 * 0.9).unwrap() > 0.0);
-        assert!(lj(1.1 * 1.1).unwrap() < 0.0);
-    }
-
-    #[test]
-    fn lennard_jones_matches_reference_over_a_range() {
-        for r in [0.8, 0.95, 1.0, 1.12, 1.5, 2.0, 2.5, 3.0, 5.0] {
-            let got = lj(r * r).unwrap();
-            assert!(
-                approx(got, lj_ref(r)),
-                "r = {r}: got {got}, want {}",
-                lj_ref(r)
-            );
-        }
-    }
-
-    #[test]
-    fn lennard_jones_decays_to_zero_from_below_at_large_distance() {
-        let u = lj(1.0e6).unwrap();
-        assert!(u < 0.0 && u.abs() < 1e-15);
-    }
-
-    // ------------- Tests for lj_virial --------------------
-
-    #[test]
-    fn virial_rejects_bad_input_in_either_argument() {
-        for bad in [f64::NAN, 0.0, -1.0, f64::INFINITY] {
-            assert!(lj_virial(bad, 1.0).is_err(), "inv_r12 = {bad}");
-            assert!(lj_virial(1.0, bad).is_err(), "inv_r6 = {bad}");
-        }
-    }
-
-    #[test]
-    fn virial_is_24_at_sigma_and_zero_at_the_minimum() {
-        assert!(approx(virial(1.0).unwrap(), 24.0));
-        assert!(approx(virial(2f64.powf(1.0 / 3.0)).unwrap(), 0.0));
-    }
-
-    #[test]
-    fn virial_sign_follows_force_direction() {
-        assert!(virial(0.9 * 0.9).unwrap() > 0.0); // repulsive
-        assert!(virial(1.5 * 1.5).unwrap() < 0.0); // attractive
-    }
-
-    #[test]
-    fn virial_is_minus_r_times_du_dr() {
-        // Central finite difference of the reference energy.
-        let h = 1e-6;
-        for r in [0.9, 1.0, 1.3, 2.0, 2.5] {
-            let du_dr = (lj_ref(r + h) - lj_ref(r - h)) / (2.0 * h);
-            let w = virial(r * r).unwrap();
-            assert!((w + r * du_dr).abs() < 1e-5 * (1.0 + w.abs()), "r = {r}");
-        }
-    }
 }

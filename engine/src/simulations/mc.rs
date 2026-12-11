@@ -105,7 +105,7 @@ pub fn mc_move<R: Rng + ?Sized>(
 ///
 /// 1. Clamps `params.max_disp_red` to `[1e-4, 0.5 * l_box_red]` in recued units (the upper
 ///    bound enforces the minimum image convention).
-/// 2. Runs up to `max_tune_sweeps` (`500`) sweeps of `N` single-particle
+/// 2. Runs up to `max_tune_sweeps` sweeps of `N` single-particle
 ///    [`mc_move`] attempts on `scratch`.
 /// 3. After 20 warm-up sweeps, exits early once the sweep acceptance rate lies
 ///    in `[0.30, 0.50]`; otherwise scales `max_disp` by `1.05` (if `> 0.50`) or
@@ -156,8 +156,8 @@ fn tune_max_disp<R: Rng + ?Sized>(
     for sweep in 1..=max_tune_sweeps {
         final_sweep = sweep;
         let mut accepted = 0usize;
+        // do n=number of particles trial moves
         for _ in 0..n {
-            // do n=number of particles trials
             if mc_move(
                 &mut scratch,
                 box_len,
@@ -208,10 +208,6 @@ fn tune_max_disp<R: Rng + ?Sized>(
 
 /// Runs an $NVT$ Metropolis Monte Carlo simulation of a Lennard-Jones fluid in
 /// reduced units ($\sigma = 1, \epsilon = 1, k_B = 1$).
-///
-/// * **Ensemble:** Samples the canonical configurational distribution
-///   $\mathcal{N}(\mathbf{r}^N) \propto \exp[-\beta^* U^*(\mathbf{r}^N)]$ with
-///   $\beta^* = 1 / T^*$ via random single-particle displacements (`N` moves = 1 sweep).
 ///
 /// # Execution Phases
 ///
@@ -349,9 +345,10 @@ pub fn run_mc(
                 u_shift,
                 rc2,
                 options,
+                Some(true),
             )?;
             for pos in positions.iter() {
-                trajectory_flat.extend_from_slice(pos);
+                trajectory_flat.extend_from_slice(pos); // append and flatten
             }
             potential_energies.push(energetics.potential_energy());
             virials.push(energetics.virial);

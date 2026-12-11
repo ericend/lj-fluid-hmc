@@ -5,21 +5,18 @@ use std::f64::consts::PI;
 /// Computes the long-range tail correction to the **pressure** in reduced
 /// units (`ε/σ³`).
 ///
-/// Assumes an isotropic radial distribution (`g(r) = 1`) beyond the cutoff
-/// radius `r_c`:
-///
 /// ```text
 /// P_tail = (16/3) π ρ² [ (2/3) r_c⁻⁹ − r_c⁻³ ]
 ///```
 /// # Arguments
 ///
 /// * `rho` - Number density.
-/// * `r_c` - Cutoff radius.
+/// * `r_c` - Cutoff radius (in reduced units).
 ///
 /// # References
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.2.8), p. 38. Academic Press.
 pub fn tail_pressure(rho: f64, r_c2: f64) -> f64 {
-    let inv_r_c3 = 1.0 / (r_c2 * r_c2.sqrt());
+    let inv_r_c3 = 1.0 / (r_c2 * r_c2.sqrt()); // this FU*KING denominator and Rusts operator ordering sent me on a half a day wild goose chase...
     let inv_r_c9 = inv_r_c3.powi(3);
     (16.0 / 3.0) * PI * rho * rho * ((2.0 / 3.0) * inv_r_c9 - inv_r_c3)
 }
@@ -27,10 +24,11 @@ pub fn tail_pressure(rho: f64, r_c2: f64) -> f64 {
 /// Pressure in reduced units (`ε/σ³`) from the virial.
 ///
 /// ```text
-/// P = (N T + W/3) / V,    V = box_len³
+/// P = (N T* + W/3) / V*,    V* = box_len_red³
 /// ```
 /// # References
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.4.1), p. 57. Academic Press.
+///
 pub fn pressure(n: u64, box_len: f64, temperature: f64, virial: f64) -> Result<f64, &'static str> {
     let volume = box_len.powi(3);
     Ok((n as f64 * temperature + virial / 3.0) / volume)

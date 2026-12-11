@@ -1,4 +1,4 @@
-/// Computes the kinetic energy of a single particle.
+/// Computes the kinetic energy of a single particle from its velocity vector.
 ///
 /// ```text
 /// K = 0.5 m (vx² + vy² + vz²)

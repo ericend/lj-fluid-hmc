@@ -4,7 +4,7 @@ use super::pressure::tail_pressure;
 use crate::geometry::interatomic_distance_sq;
 use crate::interactions::{lj_inverse_powers, lj_potential, lj_virial};
 
-/// Default cutoff in units of sigma.
+/// Default cutoff in units of sigma. Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), p 37
 pub const DEFAULT_CUTOFF: f64 = 2.5;
 
 /// Pair-potential cutoff handling options at separation `r_c`.
@@ -71,12 +71,12 @@ impl CutoffOptions {
 /// ```text
 /// u_tail = (8/3) π ρ [ (1/3) r_c⁻⁹ − r_c⁻³ ]
 /// ```
-///
 /// Multiplying by `N` gives the total system tail correction `(8/3) π N ρ [...]`.
 ///
 /// # References
 ///
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq. (3.2.5), p. 37. Academic Press.
+///
 pub fn tail_energy_per_particle(rho: f64, r_c2: f64) -> f64 {
     let inv_r_c3 = 1.0 / (r_c2 * r_c2.sqrt());
     let inv_r_c9 = inv_r_c3.powi(3);
@@ -108,7 +108,7 @@ impl Energetics {
 /// pairs and cutoff feed both results.
 ///
 /// * **Energy:** each pair energy is split evenly between the two particles,
-///   so the sum of `particle_energies` is the total pair energy.
+///   so the sum of `particle_energies` is the total pair energy. (To avoid double counting)
 /// * **Virial:** the pair virial `w = −r dU/dr` is summed once per pair, with
 ///   no split. Together with the kinetic temperature it gives the system pressure
 ///   (see [`super::pressure::pressure`]).
@@ -121,38 +121,36 @@ impl Energetics {
 /// * `options` - How the potential is handled at the cutoff, see [`CutoffOptions`].
 ///   With `tail_correction`, both the energies and the virial receive their
 ///   tail terms.
+/// * `truncation` - Wether or not to apply simple truncation.
+///   if true (default) then u for all dr^2 > squared_cutoff_radius is 0.
 ///
-/// # Errors
-///
-/// Returns `Err` if `box_len` is not positive and finite, if the cutoff is not
-/// in `(0, box_len / 2]` (minimum image breaks down beyond that), or if a pair
-/// separation is zero, `NaN`, or so small that its inverse powers overflow
-/// (propagated from `lj_inverse_powers`).
 pub fn lj_particle_potential_and_virial(
     positions: &[[f64; 3]],
     box_len: f64,
     u_shift: f64,
     squared_cutoff_radius: f64,
     options: CutoffOptions,
+    truncation: Option<bool>,
 ) -> Result<Energetics, &'static str> {
     let n = positions.len();
     let mut energies = vec![0.0; n];
     let mut virial = 0.0;
+    let truncation = truncation.unwrap_or(true);
 
     for i in 0..n {
         // Hold particle i fixed j < i
         for j in (i + 1)..n {
             // iterate over all other particles
-            let dr2 = interatomic_distance_sq(positions[i], positions[j], box_len); // calc. distance to current particle pair ij
-            if dr2 > squared_cutoff_radius {
+            let dr2 = interatomic_distance_sq(positions[i], positions[j], box_len); // calc. distance between current particle pair ij
+            if truncation && dr2 > squared_cutoff_radius {
                 continue; // simple truncation
             }
 
             let (inv_r12, inv_r6) = lj_inverse_powers(dr2)?;
-            let u = lj_potential(inv_r12, inv_r6)? - u_shift; // shift so that U(r_c*) = 0 to avoid energy discontinuity
+            let u = lj_potential(inv_r12, inv_r6)? - u_shift;
             let w = lj_virial(inv_r12, inv_r6)?;
 
-            let half = 0.5 * u; // split the pair energy between the particles so the sum is the total
+            let half = 0.5 * u; // split the pair energy to avoid double counting
             energies[i] += half;
             energies[j] += half;
             virial += w;
@@ -190,25 +188,18 @@ pub fn lj_particle_potential_and_virial(
 ///   `u_i(pos_new) − u_i(pos_old)` gives the exact change in total system
 ///   potential energy.
 /// * **Tail corrections:** `options.tail_correction` is ignored
-///   because the tail energy depends only on density and cancels out
+///   since tail energy depends only on density and r_c and therefore cancels out
 ///   of constant-`N`,-`V` single-particle energy differences.
 ///
 /// # Arguments
 ///
-/// * `positions` - Current particle positions `[x, y, z]`, in units of σ.
+/// * `positions` - All current particle positions `[x, y, z]`, in units of σ.
 /// * `i` - Index of the target particle in `positions` (excluded from the pair sum).
-/// * `pos_i` - Position `[x, y, z]` at which to evaluate particle `i`, in units of σ.
+/// * `pos_i` - Position `[x', y', z']` at which to evaluate particle `i`, in units of σ.
 /// * `box_len` - Side length of the simulation box, in units of σ.
 /// * `cutoff_radius` - Cutoff in units of σ. `None` selects [`DEFAULT_CUTOFF`] (2.5).
 /// * `options` - Cutoff handling flags, see [`CutoffOptions`] (`shifted` is applied;
 ///   `tail_correction` is ignored).
-///
-/// # Errors
-///
-/// Returns `Err` if `box_len` is not positive and finite, if `cutoff_radius` is
-/// not in `(0, box_len / 2]`, if `i >= positions.len()`, or if a pair separation
-/// with `pos_i` is zero, `NaN`, or so small that its inverse powers overflow
-/// (propagated from `lj_inverse_powers`).
 ///
 pub fn particle_i_energy(
     positions: &[[f64; 3]],
@@ -220,7 +211,6 @@ pub fn particle_i_energy(
     options: CutoffOptions,
 ) -> Result<f64, &'static str> {
     let u_shift = if options.shifted { u_shift } else { 0.0 };
-
     let mut u = 0.0;
     for (j, pos_j) in positions.iter().enumerate() {
         if j == i {
