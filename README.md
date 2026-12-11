@@ -219,7 +219,7 @@ Additional project documentation. (also quite thin at the moment)
 
 Development utilities and Python type definitions.
 
-## Results & Verification
+## Preliminary Results & Verification
 
 The implementation is validated against reference data from the
 [NIST Lennard-Jones Fluid Database](https://mmlapps.nist.gov/srs/LJ_PURE/mc.htm).
