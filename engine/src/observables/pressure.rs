@@ -19,7 +19,7 @@ use std::f64::consts::PI;
 /// # References
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.2.8), p. 38. Academic Press.
 pub fn tail_pressure(rho: f64, r_c2: f64) -> f64 {
-    let inv_r_c3 = 1.0 / r_c2 * r_c2.sqrt();
+    let inv_r_c3 = 1.0 / (r_c2 * r_c2.sqrt());
     let inv_r_c9 = inv_r_c3.powi(3);
     (16.0 / 3.0) * PI * rho * rho * ((2.0 / 3.0) * inv_r_c9 - inv_r_c3)
 }

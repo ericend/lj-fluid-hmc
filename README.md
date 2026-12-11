@@ -3,7 +3,7 @@
 
 ## Project Description
 
-This project implements a standard Metropolis Monte Carlo program to simulate a Lennard-Jones fluid (argon) in the canonical ($NVT$) ensemble, and expands upon it by implementing Hybrid (Hamiltonian) Monte Carlo (HMC) updates to compare sampling efficiency and autocorrelation times.
+This project implements a standard Metropolis Monte Carlo program to simulate a Lennard-Jones fluid (argon) in the canonical ($NVT$) ensemble.
 
 <details>
 <summary>Original Assignment</summary>

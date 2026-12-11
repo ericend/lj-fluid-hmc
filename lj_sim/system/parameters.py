@@ -208,8 +208,9 @@ class MCInput_SI:
         run to target an acceptance ratio in [0.30, 0.50], then reset to the
         starting configuration before equilibration.
     n_tune_steps: int, default: 500
-        If tune_mc is True then this lets you select the amount of steps
-        the displacement tuning engine takes.
+        If tune_mc is True then this lets you select the max amount of steps
+        the displacement tuning engine takes. If an acceptance rate in [0.30, 0.50]
+        is found before that the tuning engine exits.
     n_particles : int, default: 256
         Total number of atoms (4 * n**3 for cubic FCC lattice, n >= 1).
     lattice : str, default: "FCC"
@@ -294,8 +295,9 @@ class MCInput_reduced:
         run to target an acceptance ratio in [0.30, 0.50], then reset to the
         starting configuration before equilibration.
     n_tune_steps: int, default: 500
-        If tune_mc is True then this lets you select the amount of steps
-        the displacement tuning engine takes.
+        If tune_mc is True then this lets you select the max amount of steps
+        the displacement tuning engine takes. If an acceptance rate in [0.30, 0.50]
+        is found before that the tuning engine exits.
     n_particles : int, default: 256
         Total number of atoms (4 * n**3 for cubic FCC lattice, n >= 1).
     lattice : str, default: "FCC"

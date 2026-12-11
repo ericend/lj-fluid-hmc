@@ -275,7 +275,20 @@ def prepare_continuation(
             _read_values(source_grp["metadata"].attrs),
         )
 
-        for prop, label in _CONTINUATION_INVARIANTS:
+        if parent_params.has_si != params.has_si:
+            raise ValueError(
+                "Continuation cannot mix SI and reduced-unit parameter inputs."
+            )
+
+        if parent_params.has_si:
+            invariants = _CONTINUATION_INVARIANTS
+        else:
+            invariants = (
+                ("n_particles", "n_particles"),
+                ("density_red", "density"),
+            )
+
+        for prop, label in invariants:
             old_val = getattr(parent_params, prop)
             new_val = getattr(params, prop)
             if not math.isclose(old_val, new_val, rel_tol=1e-12):
