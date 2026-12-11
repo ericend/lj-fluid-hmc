@@ -1,5 +1,5 @@
 numpy
 pytest
-maturin
+maturin>=1.7,<2.0
 h5py
 matplotlib

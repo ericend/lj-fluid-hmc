@@ -36,6 +36,10 @@ TARGET_P_ERR = 4.66e-8
 # Dilute-vapor limit (rho*=1e-3 -> ideal gas): interactions vanish so Var(U*) ≈ 0 -> Cv/(N*k_B) ≈ 1.50.
 EXPECTED_CV_NK = 1.50
 
+
+# ============= Experiment Setup =============
+
+# Basic run parameters
 run_input = MCInput_reduced(
     temperature=0.85,
     density=1.0e-3,
@@ -51,22 +55,43 @@ run_input = MCInput_reduced(
     n_sample=1,
     seed=42,
 )
-params = lj.SimulationParameters(run_input)
-params.print_parameters()
-init_pos = lj.fcc(params)
-myexp = exp.create(FILE_DIR, params, init_pos, name="dilute_vapor")
-myexp.run_MC()
 
+
+params = lj.SimulationParameters(
+    run_input
+)  # init a parameters object to reuse and pass
+params.print_parameters()
+
+
+init_pos = lj.fcc(
+    params
+)  # create a FCC lattice with the initial positions based on parameters
+
+# ============= Create and run an experiment =============
+
+myexp = exp.create(
+    FILE_DIR, params, init_pos, name="dilute_vapor"
+)  # Create an experiment HDF5 file, an experiment file can contain several runs, parameters and also chain runs
+myexp.run_MC()  # Run your experiment, this calls the Rust computational kernel and saves the results to your experiment file
+
+# ============= Analyze the results =============
 # Reload and compute reduced observables
 params = myexp.load_parameters()
+
+# Read the produced datasets from the experiment file
 u_red = myexp.read_dataset("observables/potential_energy")
 virial = myexp.read_dataset("observables/virial")
 traj = myexp.read_dataset("positions/trajectory")
 
+# Calculate values
 steps = np.arange(1, u_red.size + 1) * params.n_sample
 u_per_atom = u_red / params.n_particles
 u_mean = float(np.mean(u_per_atom))
 
+
+# ------------- Utilize modules to do calculations -------------
+
+# Call on pressure from the analytics module to calculate the pressure based on the virial.
 p_red = np.array(
     [
         pressure(params.n_particles, params.l_box_red, params.temperature_red, float(w))
@@ -75,13 +100,18 @@ p_red = np.array(
 )
 p_mean = float(np.mean(p_red))
 
+# Call on compute_cv_per_atom from the analytics module to calculate heat capacity
 cv_nk = compute_cv_per_atom(
     u_red=u_red, t_red=params.temperature_red, n_particles=params.n_particles
 )
+
+# Call on radial_distribution from the analytics module to calculate the radial distribution function.
 r, g = rg(traj, params.l_box_red, dr=0.02)
 r = np.asarray(r, dtype=np.float64)
 g = np.asarray(g, dtype=np.float64)
 
+
+# ============= Print and Plot results =============
 print(
     f"\nResult -> u* = {u_mean:+.5e} (NIST {TARGET_U_PER_ATOM:+.5e} +/- {TARGET_U_ERR:.2e}) | "
     f"p* = {p_mean:+.5e} (NIST {TARGET_P_RED:+.5e} +/- {TARGET_P_ERR:.2e}) | "

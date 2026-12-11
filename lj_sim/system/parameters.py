@@ -4,7 +4,7 @@ Simulation parameters and SI <-> reduced Lennard-Jones unit conversion.
 
 The simulation engine runs entirely in dimensionless reduced units. Users can
 specify inputs either in SI units (`MCInput_SI`) or directly in dimensionless
-reduced Lennard-Jones units (`MCInput_reduced`). `SimulationParameters`
+reduced Lennard-Jones units (`MCInput_reduced`).`SimulationParameters`
 validates the input, converts to reduced units if needed, and exposes the
 uniform ``*_red`` interface to the simulation engine.
 
@@ -13,9 +13,10 @@ Workflow
 1. Define the run in `MCInput_SI` (K, kg/m^3, m, J, kg/mol) or
    `MCInput_reduced` (dimensionless LJ units).
 2. Build ``params = SimulationParameters(inputs)``.
-3. Read reduced values (``params.density_red``, ``params.temperature_red``, ...)
+3. Pass params to simulation engine.
+4. Read reduced values (``params.density_red``, ``params.temperature_red``, ...)
    in the simulation loop—identical regardless of input unit system.
-4. Store ``to_dict()`` and ``metadata()`` with the results; rebuild and verify
+5. Store ``to_dict()`` and ``metadata()`` with the results; rebuild and verify
    the run later with ``SimulationParameters.from_dict``.
 
 Examples
@@ -24,7 +25,6 @@ Examples
 >>> p_si = SimulationParameters(MCInput_SI(temperature=90.0, seed=42))
 >>> p_red = SimulationParameters(MCInput_reduced(temperature=0.7519, density=0.814, seed=42))
 >>> round(p_si.density_red, 3) == round(p_red.density_red, 3)
-True
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ import numpy.typing as npt
 K_B: Final[float] = 1.380649e-23  # J/K
 N_A: Final[float] = 6.02214076e23  # 1/mol
 ZERO_CELSIUS_K: Final[float] = 273.15  # K
-SUPPORTED_LATTICES: Final[tuple[str, ...]] = ("FCC",)
+SUPPORTED_LATTICES: Final[tuple[str, ...]] = ("FCC",)  # Intended to be expanded.
 
 # Bump when the meaning or set of stored parameters changes incompatibly.
 # Not the same as the schema version of the output file itself.
@@ -429,7 +429,7 @@ class SimulationParameters:
             raise AttributeError("SimulationParameters is immutable")
         super().__setattr__(name, value)
 
-    def __delattr__(self, name: str) -> None:
+    def __delattr__(self, name: str) -> None:  # dunder hook
         raise AttributeError("SimulationParameters is immutable")
 
     @property

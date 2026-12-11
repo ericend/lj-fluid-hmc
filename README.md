@@ -1,9 +1,21 @@
+
+---
+
 #  Monte Carlo simulation for a Lennard-Jones fluid
 **SI2530 / FSI3080 HT26 Computational Physics** | KTH | Eric Enderborg | November 2026
 
+## AI Statement
+AI tools (primarily Gemini) were used during the development of this project as a Socratic partner and supporting tool for:
+
+Code debugging, syntax assistance, and troubleshooting.
+Discussing software architecture and implementation strategies.
+Improving documentation, comments, and README formatting.
+Clarifying theoretical concepts and numerical methods.
+All simulation code, physical models, implementation decisions, and numerical results were reviewed and evaluated by the author. Responsibility for the correctness of the implementation and the presented results remains with the author.
+
 ## Project Description
 
-This project implements a standard Metropolis Monte Carlo program to simulate a Lennard-Jones fluid (argon) in the canonical ($NVT$) ensemble.
+This project implements a standard Metropolis Monte Carlo program to simulate a Lennard-Jones fluid (argon) in the canonical ($NVT$) ensemble. HMC and more will be implemented in the future.
 
 <details>
 <summary>Original Assignment</summary>
@@ -36,14 +48,52 @@ Metropolis MC
 
 ---
 
-## Documentation Quick Links
+## Getting Started
 
-- **[Getting Started](docs/GETTING_STARTED.md)** — Environment setup, building the extension, and verification.
-- **[Rust & PyO3 Cheat-Sheet](docs/rust_cheatsheet.md)** — Daily commands for building, testing (`cargo test`), and stub generation.
-- **[Theory & Algorithm Notes](docs/NOTES.md)** — Statistical mechanics fundamentals, Metropolis walk, Velocity Verlet, and HMC steps.
-- **[Data Storage Reference](docs/h5py_cheatsheet.md)** — Reading and writing simulation data with `h5py`.
-- **[Contributing & CI](docs/CONTRIBUTING.md)** — Local merge-gate script, testing standards, and type stubs.
+Once you are up and running we recommend looking at `verification tests\NIST benchmarks\verify_nist_vapor_dilute.py` to get an idea of how the modules work and the capabilites of the software.
 
+### Prerequisites
+* **Python** $\ge 3.12$
+* **Rust toolchain** (`rustc` and `cargo`, install via [rustup.rs](https://rustup.rs/))
+* **Maturin** ($\ge 1.7, < 2.0$) for building the PyO3 extension (`lj_hmc._core`)
+
+### 1. Clone the Repository
+
+```bash
+git clone https://github.com/ericend/lj-fluid-hmc.git
+cd lj-fluid-hmc
+```
+### 2. Create and Activate a Virtual Environment
+```bash
+python -m venv .venv
+````
+
+#### Linux / macOS
+```bash
+source .venv/bin/activate
+```
+#### Windows (Git Bash / MINGW64)
+```bash
+source .venv/Scripts/activate
+```
+### 3. Install Dependencies & Build the Rust Physics Kernel
+Install the Python dependencies and compile the native Rust extension in release mode (--release is recommended for full simulation speed):
+```bash
+pip install -r requirements.txt
+maturin develop --release
+```
+### 4.Run Your First Script
+The repo contains 4 verification script that are designed to test the software based on NIST (https://mmlapps.nist.gov/srs/LJ_PURE/mc.htm) data.
+
+The scripts are also excellent examples of the basic usage of the software as well as of the experiment building and chaining capabilities that are built in.
+```bash
+python "verification tests\NIST benchmarks\verify_nist_vapor_dilute.py"
+```
+
+Outputs are saved under results/:
+* Trajectory & observables (HDF5): results/data/dilute_vapor/dilute_vapor.hdf5
+
+* Diagnostic plot: results/plots/dilute_vapor/verify_nist_dilute_vapor.png
 ---
 
 ## Physical Model
@@ -81,16 +131,118 @@ All internal simulation kernels operate in dimensionless reduced Lennard-Jones u
 
 ---
 
+## Repo structure
+lj-fluid-hmc/
+│
+├── analysis/                 # Data analysis and visualization
+├── docs/                     # Project documentation
+├── engine/                   # Rust computational engine
+├── lj_sim/                   # Python simulation package
+├── tools/                    # Development and utility tools
+├── typings/                  # Python type definitions
+│
+├── verification tests/       # NIST benchmarks and verification
+│   └── NIST benchmarks/
+│
+├── pyproject.toml            # Python package configuration
+├── requirements.txt          # Python dependencies
+├── README.md
+└── .gitignore
+
 ## Software Architecture
 
-The codebase follows a **two-layer hybrid architecture** that decouples high-performance numerical routines from experiment orchestration:
+The project follows a modular architecture combining a high-performance Rust computational engine with a Python simulation framework.
 
-1. **Physics Kernel (`engine/`):** Written in Rust and compiled as a native Python extension (`lj_hmc._core`) using **PyO3** and **Maturin**. It executes pairwise distance evaluations under minimum image convention, fast $\mathcal{O}(N)$ local energy changes, and symplectic integration without Python interpreter overhead.
-2. **Orchestration Layer (`modules/`):** Manages parameter configuration, FCC lattice initialization, SI $\leftrightarrow$ reduced unit conversions (`SimulationParams`), and Monte Carlo Markov chains.
-3. **Analysis Layer (`analysis/`):** Computes thermodynamic observables, block averaging error estimates, autocorrelation times, and publication plots.
-4. The kernel use ChaCha8Rng for reproducible results.
+### Computational Engine (`engine/`)
 
-### Key Design Choices
-- **Dimensionless Core:** All physics computations occur in reduced units; conversion to SI happens at the user boundaries (`modules/system_init/system.py`).
-- **Workspace Tooling:** Rust engine managed via root Cargo workspace (`Cargo.toml`) for direct `cargo test` and `cargo clippy` calls.
-- **Strict Quality Gate:** All changes pass Python linting/formatting (Ruff), type checking (Pyright), Rust linting (Clippy + rustfmt), and automated tests.
+Rust implementation of the computationally intensive physics operations, exposed to Python through PyO3.
+
+### Simulation Package (`lj_sim/`)
+
+Python package providing the simulation interface, parameter management, system initialization, and experiment orchestration.
+
+### Analysis (`analysis/`)
+
+Reusable Python tools for processing simulation results, calculating observables, and generating plots.
+(currently quite thin)
+
+### Simulation Runs (`runs/`)
+
+Scripts defining and executing individual simulations and experiments.
+(this is gitignored as to not flood the repo)
+
+### Verification (`verification tests/`)
+
+Verification scripts and NIST benchmark comparisons used to validate the physical results.
+
+### Documentation (`docs/`)
+
+Additional project documentation. (also quite thin at the moment)
+
+### Supporting Tools (`tools/`, `typings/`)
+
+Development utilities and Python type definitions.
+
+
+
+## Software Architecture
+
+The project follows a modular architecture combining a high-performance Rust computational engine with a Python simulation framework.
+
+### Computational Engine (`engine/`)
+
+Rust implementation of the computationally intensive physics operations, exposed to Python through PyO3.
+
+### Simulation Package (`lj_sim/`)
+
+Python package providing the simulation interface, parameter management, system initialization, and experiment orchestration.
+
+### Analysis (`analysis/`)
+
+Reusable Python tools for processing simulation results, calculating observables, and generating plots.
+(currently quite thin)
+
+### Simulation Runs (`runs/`)
+
+Scripts defining and executing individual simulations and experiments.
+(this is gitignored as to not flood the repo)
+
+### Verification (`verification tests/`)
+
+Verification scripts and NIST benchmark comparisons used to validate the physical results.
+
+### Documentation (`docs/`)
+
+Additional project documentation. (also quite thin at the moment)
+
+### Supporting Tools (`tools/`, `typings/`)
+
+Development utilities and Python type definitions.
+
+## Results & Verification
+
+The implementation is validated against reference data from the
+[NIST Lennard-Jones Fluid Database](https://mmlapps.nist.gov/srs/LJ_PURE/mc.htm).
+
+The following figure shows results from a dilute vapor benchmark,
+comparing simulated thermodynamic properties against NIST reference
+values and examining the radial distribution function.
+
+### NIST Benchmark: Dilute Vapor
+
+Simulation parameters:
+
+- Reduced temperature: $T^* = 0.85$
+- Reduced density: $\rho^* = 1.0 \times 10^{-3}$
+- Reduced cutoff radius: $r_c^* = 3.0$
+
+![NIST Dilute Vapor Benchmark](docs/images/nist_dilute_vapor.png)
+
+The figure shows:
+
+1. **Potential Energy:** Simulated mean potential energy per atom
+   compared with the NIST reference value.
+2. **Pressure:** Simulated reduced pressure compared with the
+   NIST reference value.
+3. **Radial Distribution Function:** The simulated $g(r)$ compared
+   with ideal-gas and low-density reference behaviour.
