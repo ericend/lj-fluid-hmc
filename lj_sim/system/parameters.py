@@ -2,29 +2,29 @@
 """
 Simulation parameters and SI <-> reduced Lennard-Jones unit conversion.
 
-The simulation engine runs entirely in dimensionless reduced units. The user
-specifies everything in SI units through `SIInput`; `SimulationParameters`
-validates the input, converts it once, and exposes the results as ``*_red``
-properties. The original SI values stay available as ``*_SI`` properties.
+The simulation engine runs entirely in dimensionless reduced units. Users can
+specify inputs either in SI units (`MCInput_SI`) or directly in dimensionless
+reduced Lennard-Jones units (`MCInput_reduced`). `SimulationParameters`
+validates the input, converts to reduced units if needed, and exposes the
+uniform ``*_red`` interface to the simulation engine.
 
 Workflow
 --------
-1. Define the run in an `SIInput` (K, kg/m^3, m, J, kg/mol, s).
+1. Define the run in `MCInput_SI` (K, kg/m^3, m, J, kg/mol) or
+   `MCInput_reduced` (dimensionless LJ units).
 2. Build ``params = SimulationParameters(inputs)``.
-3. Read reduced values (``params.density_red``, ...) in the
-   simulation loop.
-4. Convert results back with the ``convert_*_to_SI`` methods.
-5. Store ``to_dict()`` and ``metadata()`` with the results; rebuild and verify
+3. Read reduced values (``params.density_red``, ``params.temperature_red``, ...)
+   in the simulation loop—identical regardless of input unit system.
+4. Store ``to_dict()`` and ``metadata()`` with the results; rebuild and verify
    the run later with ``SimulationParameters.from_dict``.
 
 Examples
 --------
->>> from system import SIInput, SimulationParameters
->>> params = SimulationParameters(SIInput(temperature=90.0, seed=42))
->>> round(params.density_red, 3)
-0.814
->>> round(params.l_box_red, 2)
-6.8
+>>> from system import MCInput_SI, MCInput_reduced, SimulationParameters
+>>> p_si = SimulationParameters(MCInput_SI(temperature=90.0, seed=42))
+>>> p_red = SimulationParameters(MCInput_reduced(temperature=0.7519, density=0.814, seed=42))
+>>> round(p_si.density_red, 3) == round(p_red.density_red, 3)
+True
 """
 
 from __future__ import annotations
@@ -48,16 +48,16 @@ SUPPORTED_LATTICES: Final[tuple[str, ...]] = ("FCC",)
 
 # Bump when the meaning or set of stored parameters changes incompatibly.
 # Not the same as the schema version of the output file itself.
-PARAMETERS_SCHEMA_VERSION: Final[int] = 2
+PARAMETERS_SCHEMA_VERSION: Final[int] = 3
 
 # Physical constants the results depend on; recorded by `metadata()` so a later
 # change to them is detected when a stored run is reloaded.
 CONSTANTS: Final[dict[str, float]] = {"K_B": K_B, "N_A": N_A}
 
 # Units of every key in `to_dict()`, for documenting stored attributes.
-# "sigma", "tau" and "epsilon/k_B" are the reduced Lennard-Jones units.
+# "sigma" and "epsilon/k_B" are the reduced Lennard-Jones units.
 UNITS: Final[dict[str, str]] = {
-    # inputs
+    # SI inputs
     "temperature": "K",
     "mass_density": "kg/m^3",
     "sigma": "m",
@@ -65,11 +65,13 @@ UNITS: Final[dict[str, str]] = {
     "molar_mass": "kg/mol",
     "r_cut": "m",
     "max_disp": "m",
+    # reduced inputs
+    "density": "sigma^-3",
+    # shared settings
     "tune_mc": "-",
     "n_particles": "-",
     "lattice": "-",
     "jiggle": "cell edge",
-    "verlet_steps": "-",
     "n_iter": "-",
     "n_eq": "-",
     "n_sample": "-",
@@ -85,6 +87,14 @@ UNITS: Final[dict[str, str]] = {
     "max_disp_red": "sigma",
     "density_red": "sigma^-3",
     "volume_red": "sigma^3",
+}
+
+UNITS_REDUCED_INPUT: Final[dict[str, str]] = {
+    **UNITS,
+    "temperature": "epsilon/k_B",
+    "density": "sigma^-3",
+    "r_cut": "sigma",
+    "max_disp": "sigma",
 }
 
 # Scalar or array input; the output has the same type as the input
@@ -123,10 +133,55 @@ def _close(stored: object, current: float, rel_tol: float) -> bool:
     )
 
 
+def _validate_common_mc(
+    *,
+    tune_mc: bool,
+    n_particles: int,
+    lattice: str,
+    jiggle: float,
+    n_iter: int,
+    n_eq: int,
+    n_sample: int,
+    seed: int | None,
+) -> None:
+    """Validate MC settings shared between `MCInput_SI` and `MCInput_reduced`."""
+    if not math.isfinite(jiggle):
+        raise ValueError("jiggle must be finite (no nan or inf).")
+    if not isinstance(tune_mc, bool):
+        raise TypeError(f"tune_mc must be a bool, got {tune_mc!r}.")
+    if min(n_particles, n_iter, n_sample) < 1:
+        raise ValueError("n_particles, n_iter, and n_sample must be >= 1.")
+    n_lo = _fcc_cells_floor(n_particles)
+    if 4 * n_lo**3 != n_particles:
+        nearest = [4 * n**3 for n in (n_lo, n_lo + 1) if n >= 1]
+        raise ValueError(
+            f"n_particles={n_particles} is not 4n³; nearest valid: "
+            f"{', '.join(map(str, nearest))}"
+        )
+    if not 0 <= n_eq < n_iter:
+        raise ValueError("n_eq must satisfy 0 <= n_eq < n_iter.")
+    if n_sample > (n_iter - n_eq):
+        raise ValueError(
+            f"n_sample={n_sample} cannot exceed production sweeps "
+            f"(n_iter - n_eq = {n_iter - n_eq})."
+        )
+    if jiggle < 0 or jiggle >= 1 / (2 * np.sqrt(2)):
+        raise ValueError(
+            f"jiggle must be in [0, {1 / (2 * np.sqrt(2)):.4f}) "
+            f"to avoid initial overlap."
+        )
+    if lattice not in SUPPORTED_LATTICES:
+        raise ValueError(
+            f"lattice must be one of {SUPPORTED_LATTICES}, got {lattice!r}."
+        )
+    if seed is not None and seed < 0:
+        raise ValueError(f"seed must be >= 0 or None, got {seed}.")
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
-class MCInput:
+class MCInput_SI:
     """
-    User-editable simulation input for regular Monte Carlo mode. All physical quantities are in SI units.
+    User-editable simulation input for Metropolis Monte Carlo in SI units.
 
     Parameters
     ----------
@@ -141,7 +196,7 @@ class MCInput:
     molar_mass : float, default: 39.948e-3
         Molar mass of the substance, in kg/mol.
     r_cut : float, default: 8.5e-10
-        Force and energy cutoff radius, in m (2.5 sigma for argon).
+        Energy cutoff radius, in m (2.5 sigma for argon).
     max_disp : float, default: 5.1e-11
         Initial maximum Monte Carlo trial displacement per coordinate, in m
         (0.15 sigma for argon).
@@ -150,27 +205,21 @@ class MCInput:
         run to target an acceptance ratio in [0.30, 0.50], then reset to the
         starting configuration before equilibration.
     n_particles : int, default: 256
-        Total number of atoms. The lattice is cubic FCC, so it must be of the
-        form 4 * n**3 for an integer n >= 1 (4, 32, 108, 256, 500, ...). The
-        number of unit cells per box side, n, is derived from it.
+        Total number of atoms (4 * n**3 for cubic FCC lattice, n >= 1).
     lattice : str, default: "FCC"
         Initial lattice type. Currently only "FCC".
     jiggle : float, default: 0.0
         Maximum random initial displacement per coordinate, as a fraction
-        of the cubic cell edge. 0.0 gives a perfect lattice.
-        A value >= 1 / (2 * sqrt(2)) is rejected because it allows
-        nearest-neighbor atoms to overlap.
+        of the cubic cell edge.
     n_iter : int, default: 10000
-        Total number of production iterations (HMC trajectories or MC cycles).
+        Total number of MC sweeps (equilibration + production).
     n_eq : int, default: 1000
-        Initial iterations discarded as equilibration.
+        Initial sweeps discarded as equilibration.
     n_sample : int, default: 1
-        Interval (in production iterations) between observable samples.
-        The default, 1, samples each stage.
+        Interval (in production sweeps) between observable samples.
     seed : int or None, default: None
-        Non-negative seed for the random number generator. If None, a random
-        seed is drawn once when `SimulationParameters` is built and recorded
-        there, so the run can always be reproduced from its saved parameters.
+        Non-negative RNG seed. If None, a random seed is drawn once when
+        `SimulationParameters` is built.
     """
 
     temperature: float = 90.0  # K
@@ -199,68 +248,116 @@ class MCInput:
             self.r_cut,
             self.max_disp,
         )
-        if not all(math.isfinite(x) for x in (*positive, self.jiggle)):
-            raise ValueError("All float parameters must be finite (no nan or inf).")
+        if not all(math.isfinite(x) for x in positive):
+            raise ValueError("All physical parameters must be finite (no nan or inf).")
         if min(positive) <= 0:
             raise ValueError(
                 "All physical parameters, r_cut, and max_disp must be positive."
             )
-        if not isinstance(self.tune_mc, bool):
-            raise TypeError(f"tune_mc must be a bool, got {self.tune_mc!r}.")
-        if min(self.n_particles, self.n_iter, self.n_sample) < 1:
+        _validate_common_mc(
+            tune_mc=self.tune_mc,
+            n_particles=self.n_particles,
+            lattice=self.lattice,
+            jiggle=self.jiggle,
+            n_iter=self.n_iter,
+            n_eq=self.n_eq,
+            n_sample=self.n_sample,
+            seed=self.seed,
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MCInput_reduced:
+    """
+    User-editable simulation input for Metropolis Monte Carlo in reduced LJ units.
+
+    Parameters
+    ----------
+    temperature : float, default: 0.75
+        Reduced temperature T* = k_B T / epsilon.
+    density : float, default: 0.814
+        Reduced number density rho* = N sigma^3 / V.
+    r_cut : float, default: 2.5
+        Reduced energy cutoff radius r_c* = r_c / sigma.
+    max_disp : float, default: 0.15
+        Initial reduced maximum trial displacement delta_max* = delta_max / sigma.
+    tune_mc : bool, default: True
+        If True, automatically tune ``max_disp`` prior to the production MC
+        run to target an acceptance ratio in [0.30, 0.50], then reset to the
+        starting configuration before equilibration.
+    n_particles : int, default: 256
+        Total number of atoms (4 * n**3 for cubic FCC lattice, n >= 1).
+    lattice : str, default: "FCC"
+        Initial lattice type. Currently only "FCC".
+    jiggle : float, default: 0.0
+        Maximum random initial displacement per coordinate, as a fraction
+        of the cubic cell edge.
+    n_iter : int, default: 10000
+        Total number of MC sweeps (equilibration + production).
+    n_eq : int, default: 1000
+        Initial sweeps discarded as equilibration.
+    n_sample : int, default: 1
+        Interval (in production sweeps) between observable samples.
+    seed : int or None, default: None
+        Non-negative RNG seed. If None, a random seed is drawn once when
+        `SimulationParameters` is built.
+    """
+
+    temperature: float = 0.75  # epsilon / k_B
+    density: float = 0.814  # sigma^-3
+    r_cut: float = 2.5  # sigma
+    max_disp: float = 0.15  # sigma
+    tune_mc: bool = True
+    n_particles: int = 256
+    lattice: str = "FCC"
+    jiggle: float = 0.0
+    n_iter: int = 10_000
+    n_eq: int = 1_000
+    n_sample: int = 1
+    seed: int | None = None
+
+    def __post_init__(self) -> None:
+        positive = (self.temperature, self.density, self.r_cut, self.max_disp)
+        if not all(math.isfinite(x) for x in positive):
+            raise ValueError("All reduced parameters must be finite (no nan or inf).")
+        if min(positive) <= 0:
             raise ValueError(
-                "n_particles, verlet_steps, n_iter, and n_sample must be >= 1."
+                "temperature, density, r_cut, and max_disp must be positive."
             )
-        n_lo = _fcc_cells_floor(self.n_particles)
-        if 4 * n_lo**3 != self.n_particles:
-            nearest = [4 * n**3 for n in (n_lo, n_lo + 1) if n >= 1]
-            raise ValueError(
-                f"n_particles={self.n_particles} is not 4n³; nearest valid: "
-                f"{', '.join(map(str, nearest))}"
-            )
-        if not 0 <= self.n_eq < self.n_iter:
-            raise ValueError("n_eq must satisfy 0 <= n_eq < n_iter.")
-        if self.n_sample > (self.n_iter - self.n_eq):
-            raise ValueError(
-                f"n_sample={self.n_sample} cannot exceed production iterations "
-                f"(n_iter - n_eq = {self.n_iter - self.n_eq})."
-            )
-        if self.jiggle < 0 or self.jiggle >= 1 / (2 * np.sqrt(2)):
-            raise ValueError(
-                f"jiggle must be in [0, {1 / (2 * np.sqrt(2)):.4f}) "
-                f"to avoid initial overlap"
-            )
-        if self.lattice not in SUPPORTED_LATTICES:
-            raise ValueError(
-                f"lattice must be one of {SUPPORTED_LATTICES}, got {self.lattice!r}."
-            )
-        if self.seed is not None and self.seed < 0:
-            raise ValueError(f"seed must be >= 0 or None, got {self.seed}.")
+        _validate_common_mc(
+            tune_mc=self.tune_mc,
+            n_particles=self.n_particles,
+            lattice=self.lattice,
+            jiggle=self.jiggle,
+            n_iter=self.n_iter,
+            n_eq=self.n_eq,
+            n_sample=self.n_sample,
+            seed=self.seed,
+        )
+
+
+# Backward-compatible alias
+MCInput = MCInput_SI
 
 
 class SimulationParameters:
     """
-    Holds the SI inputs, the derived reduced quantities, and unit converters.
+    Unit-agnostic parameter container exposing dimensionless ``*_red`` values.
 
-    Naming convention: a property ending in ``_SI`` is in SI units, one ending
-    in ``_red`` is dimensionless (reduced LJ units).
+    Accepts either `MCInput_SI` or `MCInput_reduced`. Downstream simulation code
+    reads only the ``*_red`` properties and numerical settings, so it behaves
+    identically regardless of which input unit system was chosen.
 
-    Instances are immutable once constructed: assigning to or deleting any
-    attribute raises `AttributeError`, and ``__slots__`` removes ``__dict__``
-    so no new attributes can be added. This is a guard against accidents, not
-    a security boundary (``object.__setattr__`` can still bypass it).
-
-    Parameters
-    ----------
-    inputs : SIInput
-        Validated user input in SI units.
+    When initialized from `MCInput_SI`, original SI values remain accessible via
+    ``*_SI`` properties and ``convert_*`` helpers. When initialized from
+    `MCInput_reduced`, SI unit scales are undefined and accessing ``*_SI``
+    properties raises `ValueError`.
     """
 
-    # "_frozen" must stay last: pickle/copy restore slots in this order via
-    # setattr, and the object must only lock after every other slot is set.
     __slots__ = (
         "_density_red",
         "_frozen",
+        "_has_si",
         "_inputs",
         "_l_box_red",
         "_mass_SI",
@@ -272,24 +369,32 @@ class SimulationParameters:
         "_temperature_red",
     )
 
-    def __init__(self, inputs: MCInput) -> None:
+    def __init__(self, inputs: MCInput_SI | MCInput_reduced) -> None:
         object.__setattr__(self, "_frozen", False)
         self._inputs = inputs
-
-        # Unit scales
-        self._mass_SI = inputs.molar_mass / N_A
-
-        # Reduced state
         self._n_particles = inputs.n_particles
-        self._n_cells = _fcc_cells_floor(inputs.n_particles)  # exact: validated 4n³
-        self._density_red = self.convert_density_to_red(inputs.mass_density)
-        self._temperature_red = self.convert_temp_to_red(inputs.temperature)
-        self._l_box_red = (self._n_particles / self._density_red) ** (1 / 3)
-        self._r_cut_red = self.convert_length_to_red(inputs.r_cut)
-        self._max_disp_red = self.convert_length_to_red(inputs.max_disp)
+        self._n_cells = _fcc_cells_floor(inputs.n_particles)
 
-        # Resolve the seed once so every run is reproducible. 63 bits keeps it
-        # storable as a signed 64-bit integer (e.g. an HDF5 attribute).
+        if isinstance(inputs, MCInput_SI):
+            self._has_si = True
+            self._mass_SI: float | None = inputs.molar_mass / N_A
+            self._density_red = self.convert_density_to_red(inputs.mass_density)
+            self._temperature_red = self.convert_temp_to_red(inputs.temperature)
+            self._r_cut_red = self.convert_length_to_red(inputs.r_cut)
+            self._max_disp_red = self.convert_length_to_red(inputs.max_disp)
+        elif isinstance(inputs, MCInput_reduced):
+            self._has_si = False
+            self._mass_SI = None
+            self._density_red = inputs.density
+            self._temperature_red = inputs.temperature
+            self._r_cut_red = inputs.r_cut
+            self._max_disp_red = inputs.max_disp
+        else:
+            raise TypeError(
+                f"inputs must be MCInput_SI or MCInput_reduced, got {type(inputs)!r}."
+            )
+
+        self._l_box_red = (self._n_particles / self._density_red) ** (1 / 3)
         self._seed = inputs.seed if inputs.seed is not None else secrets.randbits(63)
 
         if self._r_cut_red >= self._l_box_red / 2:
@@ -312,6 +417,19 @@ class SimulationParameters:
     def __delattr__(self, name: str) -> None:
         raise AttributeError("SimulationParameters is immutable")
 
+    @property
+    def has_si(self) -> bool:
+        """True if constructed from `MCInput_SI`, False if from `MCInput_reduced`."""
+        return self._has_si
+
+    def _require_si(self) -> MCInput_SI:
+        if not isinstance(self._inputs, MCInput_SI):
+            raise TypeError(
+                "SI properties and unit converters are unavailable when initialized "
+                "from MCInput_reduced."
+            )
+        return self._inputs
+
     @classmethod
     def from_dict(
         cls,
@@ -321,27 +439,19 @@ class SimulationParameters:
     ) -> SimulationParameters:
         """
         Rebuild a run from stored dicts and verify it against this code.
-
-        Parameters
-        ----------
-        inputs : mapping
-            The ``inputs`` dict from `to_dict` (for example ``f["inputs"].attrs``).
-            numpy scalars and ``bytes`` are converted to plain Python first.
-        derived : mapping, optional
-            The stored ``derived`` dict. If given, every stored value must match
-            the value recomputed here.
-        metadata : mapping, optional
-            The stored `metadata` dict. If given, its schema version, constants
-            and fingerprint must match this code.
-
-        Raises
-        ------
-        ValueError
-            If a stored value disagrees with the recomputed one, which means
-            the unit conversions, constants or schema changed since the run.
         """
         cleaned: dict[str, Any] = {k: _to_python(v) for k, v in inputs.items()}
-        params = cls(MCInput(**cleaned))
+        if "mass_density" in cleaned:
+            parsed: MCInput_SI | MCInput_reduced = MCInput_SI(**cleaned)
+        elif "density" in cleaned:
+            parsed = MCInput_reduced(**cleaned)
+        else:
+            raise ValueError(
+                "Cannot determine input unit system: expected 'mass_density' (SI) "
+                "or 'density' (reduced) in inputs."
+            )
+
+        params = cls(parsed)
         problems: list[str] = []
 
         if derived is not None:
@@ -377,31 +487,18 @@ class SimulationParameters:
         return params
 
     def metadata(self) -> dict[str, float | int | str]:
-        """
-        Run identity and constants, to store next to `to_dict`.
-
-        Returns the parameters schema version, the physical constants used
-        (``K_B``, ``N_A``) and the `fingerprint`, as a flat dict of values HDF5
-        can store as attributes.
-        """
-        return {
+        """Run identity and constants, to store next to `to_dict`."""
+        meta: dict[str, float | int | str] = {
             "parameters_schema_version": PARAMETERS_SCHEMA_VERSION,
+            "input_units": "SI" if self._has_si else "reduced",
             "fingerprint": self.fingerprint,
-            **CONSTANTS,
         }
+        if self._has_si:
+            meta.update(CONSTANTS)
+        return meta
 
     def rng(self, stream: str) -> np.random.Generator:
-        """
-        Return an independent random generator for a named stream.
-
-        All streams derive from the single master `seed`, and each name gives
-        a statistically independent sequence (for example ``"lattice"``,
-        ``"momenta"``, ``"accept"``). Streams are keyed by name, not by call
-        order, so adding a new stream never changes the existing ones.
-
-        Each call returns a *new* generator at the start of its stream: call it
-        once per run and keep the generator.
-        """
+        """Return an independent random generator for a named stream."""
         if not stream:
             raise ValueError("stream must be a non-empty string.")
         key = zlib.crc32(stream.encode("utf-8"))
@@ -409,8 +506,7 @@ class SimulationParameters:
             np.random.SeedSequence(self._seed, spawn_key=(key,))
         )
 
-    def _resolved_inputs(self) -> MCInput:
-        """The input with the seed replaced by the resolved (never None) seed."""
+    def _resolved_inputs(self) -> MCInput_SI | MCInput_reduced:
         return replace(self._inputs, seed=self._seed)
 
     def __repr__(self) -> str:
@@ -426,22 +522,15 @@ class SimulationParameters:
 
     @property
     def fingerprint(self) -> str:
-        """
-        SHA-256 hex digest of the inputs, including the resolved seed.
-
-        Identical inputs always give the same fingerprint, so it identifies a
-        run. Use ``fingerprint[:12]`` for folder names. Physical constants are
-        not part of it; `metadata` records those separately.
-        """
+        """SHA-256 hex digest of the inputs, including the resolved seed."""
         canonical = json.dumps(self.to_dict()[0], sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     def summary(self) -> str:
         """Return all simulation parameters, derived scales, and settings as text."""
-        summary = f"""
-====================================================================
-                    SIMULATION PARAMETERS
-====================================================================
+        si_block = ""
+        if self._has_si:
+            si_block = f"""
 [1] SI State & Scales
 --------------------------------------------------------------------
 Temperature         : {self.temperature_SI:>12.4e}  [K]
@@ -453,9 +542,16 @@ Mass (single atom)  : {self.mass_SI:>12.4e}  [kg]
 Cutoff              : {self.r_cut_SI:>12.4e}  [m]
 MC Max Disp.        : {self.max_disp_SI:>12.4e}  [m]
 Box Length          : {self.l_box_SI:>12.4e}  [m]
-Box Volume          : {self.l_box_SI**3:>12.4e}  [m^3]
+Box Volume          : {self.volume_SI:>12.4e}  [m^3]
+"""
+        header_idx_red = "[2]" if self._has_si else "[1]"
+        header_idx_set = "[3]" if self._has_si else "[2]"
 
-[2] Reduced State Properties (Dimensionless)
+        summary = f"""
+====================================================================
+                    SIMULATION PARAMETERS
+===================================================================={si_block}
+{header_idx_red} Reduced State Properties (Dimensionless)
 --------------------------------------------------------------------
 Temperature (T*)    : {self.temperature_red:>12.4f}  [-]
 Density (rho*)      : {self.density_red:>12.4f}  [-]
@@ -464,15 +560,16 @@ Cutoff (r_cut*)     : {self.r_cut_red:>12.4f}  [-]
 MC Max Disp. (dr*)  : {self.max_disp_red:>12.4f}  [-]
 Box Volume (V*)     : {self.volume_red:>12.4f}  [-]
 
-[3] Simulation Settings
+{header_idx_set} Simulation Settings
 --------------------------------------------------------------------
+Input Unit System   : {"SI" if self._has_si else "Reduced":>12}
 Lattice             : {self.lattice:>12}
 Lattice Jiggle      : {self.jiggle:>12.4f}
 Total Particles     : {self.n_particles:>12}
 Unit Cells (1D)     : {self.n_cells:>12}  (derived: N = 4n^3)
 Tune MC Step Size   : {self.tune_mc!s:>12}
-Total Iterations    : {self.n_iter:>12}
-Eq. Iterations      : {self.n_eq:>12}
+Total Sweeps        : {self.n_iter:>12}
+Eq. Sweeps          : {self.n_eq:>12}
 Sample Interval     : {self.n_sample:>12}
 RNG Seed            : {self.seed!s:>12}
 Fingerprint         : {self.fingerprint[:12]:>12}
@@ -486,26 +583,11 @@ Fingerprint         : {self.fingerprint[:12]:>12}
 
     def to_dict(self) -> tuple[dict[str, Any], dict[str, float | int]]:
         """
-        Collect all parameters as flat dicts.
-
-        Returns
-        -------
-        inputs : dict
-            Exactly the `SIInput` fields, so ``SIInput(**inputs)`` recreates
-            the run. ``seed`` is always the resolved integer seed (never
-            ``None``), so the recreated run is reproducible.
-        derived : dict
-            Unit scales, the derived cell count ``n_cells``, box volume,
-            trajectory lengths and reduced values computed from the inputs.
-            For reference only; they can be recomputed from ``inputs``
-            (`from_dict` checks that they still match). Units of every key
-            are in the module-level `UNITS`.
+        Collect all parameters as flat dicts for HDF5 serialization.
         """
         inputs = asdict(self._inputs)
         inputs["seed"] = self._seed
         derived: dict[str, float | int] = {
-            "mass_SI": self.mass_SI,
-            "l_box_SI": self.l_box_SI,
             "n_cells": self.n_cells,
             "temperature_red": self.temperature_red,
             "density_red": self.density_red,
@@ -513,51 +595,64 @@ Fingerprint         : {self.fingerprint[:12]:>12}
             "r_cut_red": self.r_cut_red,
             "max_disp_red": self.max_disp_red,
             "volume_red": self.volume_red,
-            "volume_SI": self.volume_SI,
         }
+        if self._has_si:
+            derived.update(
+                {
+                    "mass_SI": self.mass_SI,
+                    "l_box_SI": self.l_box_SI,
+                    "volume_SI": self.volume_SI,
+                }
+            )
         return inputs, derived
 
     # ==========================================
-    # 1. SI PROPERTIES
+    # 1. SI PROPERTIES (available when initialized from MCInput_SI)
     # ==========================================
     @property
     def temperature_SI(self) -> float:
-        return self._inputs.temperature
+        return self._require_si().temperature
 
     @property
     def density_SI(self) -> float:
-        return self._inputs.mass_density
+        return self._require_si().mass_density
 
     @property
     def sigma_SI(self) -> float:
-        return self._inputs.sigma
+        return self._require_si().sigma
 
     @property
     def epsilon_SI(self) -> float:
-        return self._inputs.epsilon
+        return self._require_si().epsilon
 
     @property
     def molar_mass_SI(self) -> float:
-        return self._inputs.molar_mass
+        return self._require_si().molar_mass
 
     @property
     def r_cut_SI(self) -> float:
-        return self._inputs.r_cut
+        return self._require_si().r_cut
 
     @property
     def max_disp_SI(self) -> float:
-        return self._inputs.max_disp
+        return self._require_si().max_disp
 
     @property
     def mass_SI(self) -> float:
+        self._require_si()
+        assert self._mass_SI is not None
         return self._mass_SI
 
     @property
     def l_box_SI(self) -> float:
         return self.convert_length_to_SI(self._l_box_red)
 
+    @property
+    def volume_SI(self) -> float:
+        return self.l_box_SI**3
+
     # ==========================================
-    # 2. REDUCED PROPERTIES
+    # 2. REDUCED PROPERTIES (always available)
     # ==========================================
     @property
     def temperature_red(self) -> float:
@@ -578,6 +673,10 @@ Fingerprint         : {self.fingerprint[:12]:>12}
     @property
     def max_disp_red(self) -> float:
         return self._max_disp_red
+
+    @property
+    def volume_red(self) -> float:
+        return self._l_box_red**3
 
     # ==========================================
     # 3. COUNTS AND NUMERICAL SETTINGS
@@ -621,22 +720,13 @@ Fingerprint         : {self.fingerprint[:12]:>12}
         return self._seed
 
     # ==========================================
-    # 4. CONVERTERS: SI -> Reduced
+    # 4. CONVERTERS: SI <-> Reduced
     # ==========================================
     def convert_length_to_red(self, r: Num) -> Num:
         return r / self.sigma_SI
 
-    def convert_energy_to_red(self, energy: Num) -> Num:
-        return energy / self.epsilon_SI
-
     def convert_temp_to_red(self, temp: Num) -> Num:
         return K_B * temp / self.epsilon_SI
-
-    def convert_mass_to_red(self, m: Num) -> Num:
-        return m / self.mass_SI
-
-    def convert_force_to_red(self, force: Num) -> Num:
-        return force * self.sigma_SI / self.epsilon_SI
 
     def convert_density_to_red(self, rho_m: Num) -> Num:
         return rho_m * N_A * self.sigma_SI**3 / self.molar_mass_SI
@@ -644,23 +734,11 @@ Fingerprint         : {self.fingerprint[:12]:>12}
     def convert_pressure_to_red(self, p: Num) -> Num:
         return p * self.sigma_SI**3 / self.epsilon_SI
 
-    # ==========================================
-    # 5. CONVERTERS: Reduced -> SI
-    # ==========================================
     def convert_length_to_SI(self, r: Num) -> Num:
         return r * self.sigma_SI
 
-    def convert_energy_to_SI(self, energy: Num) -> Num:
-        return energy * self.epsilon_SI
-
     def convert_temp_to_SI(self, temp: Num) -> Num:
         return temp * self.epsilon_SI / K_B
-
-    def convert_mass_to_SI(self, m: Num) -> Num:
-        return m * self.mass_SI
-
-    def convert_force_to_SI(self, force: Num) -> Num:
-        return force * self.epsilon_SI / self.sigma_SI
 
     def convert_density_to_SI(self, rho: Num) -> Num:
         return rho * self.molar_mass_SI / (N_A * self.sigma_SI**3)
@@ -668,23 +746,10 @@ Fingerprint         : {self.fingerprint[:12]:>12}
     def convert_pressure_to_SI(self, p: Num) -> Num:
         return p * self.epsilon_SI / self.sigma_SI**3
 
-    # ==========================================
-    # 6. DERIVED RUN QUANTITIES
-    # ==========================================
-    # HMC trajectories are proposals, not a physical time series, so the
-    # "total trajectory time" is the total integrated time, not simulated time.
-    @property
-    def volume_red(self) -> float:
-        return self._l_box_red**3
 
-    @property
-    def volume_SI(self) -> float:
-        return self.l_box_SI**3
-
-
-def celsius_to_kelvin(temp_c: Num) -> Num:  # noqa: UP047
+def celsius_to_kelvin[Num: (float, npt.NDArray[np.float64])](temp_c: Num) -> Num:
     return temp_c + ZERO_CELSIUS_K
 
 
-def kelvin_to_celsius(temp_k: Num) -> Num:  # noqa: UP047
+def kelvin_to_celsius[Num: (float, npt.NDArray[np.float64])](temp_k: Num) -> Num:
     return temp_k - ZERO_CELSIUS_K
