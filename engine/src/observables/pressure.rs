@@ -18,8 +18,8 @@ use std::f64::consts::PI;
 ///
 /// # References
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.2.8), p. 38. Academic Press.
-pub fn tail_pressure(rho: f64, r_c: f64) -> f64 {
-    let inv_r_c3 = 1.0 / r_c.powi(3);
+pub fn tail_pressure(rho: f64, r_c2: f64) -> f64 {
+    let inv_r_c3 = 1.0 / r_c2 * r_c2.sqrt();
     let inv_r_c9 = inv_r_c3.powi(3);
     (16.0 / 3.0) * PI * rho * rho * ((2.0 / 3.0) * inv_r_c9 - inv_r_c3)
 }
@@ -29,19 +29,9 @@ pub fn tail_pressure(rho: f64, r_c: f64) -> f64 {
 /// ```text
 /// P = (N T + W/3) / V,    V = box_len³
 /// ```
-/// # Errors
-///
-/// Returns `Err` if `box_len` is not positive and finite, or if `temperature`
-/// is negative or not finite.
 /// # References
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.4.1), p. 57. Academic Press.
 pub fn pressure(n: u64, box_len: f64, temperature: f64, virial: f64) -> Result<f64, &'static str> {
-    if !(box_len > 0.0 && box_len.is_finite()) {
-        return Err("box_len must be positive and finite");
-    }
-    if !(temperature >= 0.0 && temperature.is_finite()) {
-        return Err("temperature must be non-negative and finite");
-    }
     let volume = box_len.powi(3);
     Ok((n as f64 * temperature + virial / 3.0) / volume)
 }
@@ -53,13 +43,11 @@ pub fn pressure(n: u64, box_len: f64, temperature: f64, virial: f64) -> Result<f
 /// ```
 ///
 /// For an instantaneous pressure from kinetic energies, pass the kinetic
-/// temperature `T = 2K / (3N)`. Pass the virial from [`super::potential::energy_and_virial`],
+/// temperature `T = 2K / (3N)` (equipartition theorem).
+/// Pass the virial from [`super::potential::energy_and_virial`],
 /// which already includes the tail term if it was requested.
 ///
-/// # Errors
 ///
-/// Returns `Err` if `box_len` is not positive and finite, or if `temperature`
-/// is negative or not finite.
 /// # References
 /// * Frenkel, D., & Smit, B. (2002). *Understanding Molecular Simulation: From Algorithms to Applications* (2nd ed.), Eq (3.4.1), p. 57. Academic Press.
 #[pyfunction]
@@ -68,7 +56,7 @@ pub fn pressure(n: u64, box_len: f64, temperature: f64, virial: f64) -> Result<f
 pub fn py_pressure(n: u64, box_len: f64, temperature: f64, virial: f64) -> PyResult<f64> {
     crate::observables::pressure::pressure(n, box_len, temperature, virial)
         .map_err(PyValueError::new_err)
-} // TODO: Is there really no easier way to do this?
+}
 
 #[cfg(test)]
 mod tests {

@@ -76,17 +76,15 @@ UNITS: Final[dict[str, str]] = {
     "seed": "-",
     # derived
     "mass_SI": "kg",
-    "tau_SI": "s",
-    "velocity_unit_SI": "m/s",
     "l_box_SI": "m",
     "volume_SI": "m^3",
     "n_cells": "-",
     "temperature_red": "epsilon/k_B",
-    "density_red": "sigma^-3",
     "l_box_red": "sigma",
-    "volume_red": "sigma^3",
     "r_cut_red": "sigma",
     "max_disp_red": "sigma",
+    "density_red": "sigma^-3",
+    "volume_red": "sigma^3",
 }
 
 # Scalar or array input; the output has the same type as the input
@@ -163,8 +161,7 @@ class MCInput:
         A value >= 1 / (2 * sqrt(2)) is rejected because it allows
         nearest-neighbor atoms to overlap.
     n_iter : int, default: 10000
-        Total number of simulation iterations (HMC trajectories or MC cycles).
-        Note: this includes n_eq, i.e. the number of steps discarded as equilibriation steps.
+        Total number of production iterations (HMC trajectories or MC cycles).
     n_eq : int, default: 1000
         Initial iterations discarded as equilibration.
     n_sample : int, default: 1
